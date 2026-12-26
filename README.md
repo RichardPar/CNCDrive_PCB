@@ -14,6 +14,21 @@
 <sub>Screenshots use the built-in simulator and the KiCad <code>pic_programmer</code> demo
 board. The webcam picture is a drawing.</sub>
 
+## Why
+
+Milling PCBs has always been a pain, with all the steps involved just to get one board.
+
+It starts innocently: "I'll just knock out a quick PCB." Then you turn the Gerbers into
+toolpaths in one program, probe the surface and send the G-code with another, and ferry
+files between them like a nervous carrier pigeon. Was that the mirrored one? Where did zero
+go? Is that still the V bit in the spindle? Three snapped drills and one very shiny,
+entirely uncut board later, ordering from a factory and waiting two weeks starts to look
+quick.
+
+CNCDrive puts the whole job on one web page: load the design files, set the blank, probe
+it, then isolate, drill and cut out. It won't stop you snapping a drill, but it does cut
+down the dog work.
+
 ## Features
 
 - Loads Gerber copper and outline layers and Excellon drill files.
@@ -27,7 +42,7 @@ board. The webcam picture is a drawing.</sub>
 - Saved settings, profiles and a list of your tools.
 - Runs on a PC or a Raspberry Pi next to the machine, with optional webcam view.
 
-Built for Genmitsu machines. Other GRBL 1.1 machines, such as FoxAlien, use the same
+**Tested on a Genmitsu Prover (GRBL).** Other GRBL 1.1 machines, such as FoxAlien, use the same
 protocol and should work, but have not been tried. The Makera Carvera is not supported; see
 [what it would take](docs/carvera.md).
 
@@ -168,9 +183,8 @@ Homing (`$H`) while the offer is showing drops it, as it renumbers the machine's
 
 ## Safety
 
-- The USB serial path has been tested against a simulator over a pseudo-terminal,
-  **not yet against a real machine**. For the first run remove the bit (or zero Z well
-  above the board), keep a hand on the power switch, and check jog directions.
+- Tested on a Genmitsu Prover. On any machine, for the first run remove the bit (or zero Z
+  well above the board), keep a hand on the power switch, and check jog directions.
 - STOP (or Esc) does a feed hold then a soft reset. It is not an emergency stop: it
   relies on the computer and USB link.
 - Drilling and cutout go through the board: use a sacrificial layer.
