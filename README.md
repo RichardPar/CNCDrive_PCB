@@ -64,21 +64,60 @@ Options: `--port 8087`, `--sim-speed 20` (how much faster than real time the sim
 Building on Linux needs `libudev-dev`. To use a USB port your user needs to be in the
 `dialout` group.
 
-## Raspberry Pi
+## Running on a Raspberry Pi
 
-For a Pi Zero 2 W, 3, 4 or 5 next to the machine:
+A Pi next to the machine runs CNCDrive, and you use it from any browser on your network.
+
+**You need:** a Pi 3, 4, 5 or Zero 2 W with **64-bit** Raspberry Pi OS (Lite is enough), a
+network connection, and a USB cable to the CNC. A USB webcam is optional.
+
+### Install a release
+
+Download `cncdrive-<version>-raspberrypi-arm64.tar.gz` from the
+[releases page](https://github.com/RichardPar/CNCDrive_PCB/releases) onto the Pi, then:
+
+```sh
+tar xzf cncdrive-*-raspberrypi-arm64.tar.gz
+cd cncdrive-*-raspberrypi-arm64
+sudo ./install.sh
+```
+
+The installer asks for a web password, then starts CNCDrive as a service that comes back
+after every reboot. Open `http://<your-pi-name>.local/`; any user name will do.
+
+To **update**, do the same with a newer release. Your settings are kept. Updating restarts
+the program, so never do it while a job is running.
+
+### Looking after it
+
+```sh
+systemctl status cncdrive            # is it running?
+journalctl -u cncdrive -f            # watch its messages
+sudo systemctl restart cncdrive      # restart it
+sudo systemctl disable --now cncdrive   # stop it and keep it from starting
+```
+
+- Settings, tools and the saved position are in `/var/lib/cncdrive/`.
+- The web password is in `/etc/cncdrive/password`. Delete it and run `install.sh` again to
+  choose a new one.
+- It uses port 80, so no other web server can run on the same Pi.
+- The connection is plain HTTP: keep it on a network you trust, never on the internet.
+- If the CNC is not listed under **6 · Machine**, check the cable and press **Rescan USB**.
+
+### Build it yourself
+
+From a checkout on a Linux PC:
 
 ```sh
 deploy/build-pi.sh      # static 64-bit binary
-deploy/make-card.sh     # Raspberry Pi OS Lite + the app, written to /dev/mmcblk0 (erases it)
-deploy/update.sh        # later: push a new build to the Pi at 192.168.10.211
+deploy/make-card.sh     # writes Raspberry Pi OS Lite + the app to /dev/mmcblk0 (erases it)
+deploy/update.sh user@pi-address   # later: push a new build to the Pi
+deploy/package.sh       # make the release archive in dist/
 ```
 
-`make-card.sh` expects the OS image in `~/Downloads/cncdrive-pi/`. On the Pi the app runs
-as a service at `http://cnc.local/`, protected by the web password
-(`/etc/cncdrive/password`). SSH accepts the login password you set when writing the
-card, or your key. The connection is plain HTTP, so
-keep it on a network you trust.
+`make-card.sh` expects the OS image in `~/Downloads/cncdrive-pi/`. A card made this way
+answers at `http://cnc.local/`, and SSH accepts the login password you set while writing
+it, or your key.
 
 ## Workflow
 
