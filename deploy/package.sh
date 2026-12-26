@@ -1,17 +1,27 @@
 #!/bin/sh
-# Build the Raspberry Pi release archive in dist/.
+# Build a release archive in dist/.
+#   deploy/package.sh            Raspberry Pi (64-bit ARM)
+#   deploy/package.sh x86_64     64-bit Linux PC
 set -eu
 cd "$(dirname "$0")/.."
+case ${1:-arm64} in
+    arm64) TARGET=aarch64-unknown-linux-musl; SUFFIX=raspberrypi-arm64 ;;
+    x86_64) TARGET=x86_64-unknown-linux-musl; SUFFIX=linux-x86_64 ;;
+    *) echo "usage: $0 [arm64|x86_64]" >&2; exit 1 ;;
+esac
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
-NAME=cncdrive-$VERSION-raspberrypi-arm64
-# Keep the builder's home folder out of the binary.
-RUSTFLAGS="--remap-path-prefix=$HOME=/build" deploy/build-pi.sh
+NAME=cncdrive-$VERSION-$SUFFIX
+# A static binary; keep the builder's home folder out of it.
+rustup target add "$TARGET" >/dev/null 2>&1
+env "CARGO_TARGET_$(echo "$TARGET" | tr 'a-z-' 'A-Z_')_LINKER=rust-lld" \
+    RUSTFLAGS="--remap-path-prefix=$HOME=/build" \
+    cargo build --release --target "$TARGET"
 rm -rf "dist/$NAME"
 mkdir -p "dist/$NAME"
-cp target/aarch64-unknown-linux-musl/release/cncdrive deploy/cncdrive.service deploy/install.sh \
+cp "target/$TARGET/release/cncdrive" deploy/cncdrive.service deploy/install.sh \
     README.md LICENSE.md THIRD-PARTY.md "dist/$NAME/"
 # The libraries' licences have to travel with the program.
-cargo metadata --format-version 1 --filter-platform aarch64-unknown-linux-musl |
+cargo metadata --format-version 1 --filter-platform "$TARGET" |
     python3 -c '
 import json, pathlib, shutil, sys
 meta, out = json.load(sys.stdin), pathlib.Path(sys.argv[1])

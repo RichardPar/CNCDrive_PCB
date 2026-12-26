@@ -64,6 +64,25 @@ Options: `--port 8087`, `--sim-speed 20` (how much faster than real time the sim
 Building on Linux needs `libudev-dev`. To use a USB port your user needs to be in the
 `dialout` group.
 
+## Running on a Linux PC
+
+Download `cncdrive-<version>-linux-x86_64.tar.gz` from the
+[releases page](https://github.com/RichardPar/CNCDrive_PCB/releases). It needs no extra
+libraries.
+
+```sh
+tar xzf cncdrive-*-linux-x86_64.tar.gz
+cd cncdrive-*-linux-x86_64
+./cncdrive            # then open http://127.0.0.1:8087/
+```
+
+To use the CNC, your user needs to be in the `dialout` group
+(`sudo usermod -aG dialout $USER`, then log in again). Some distributions call it `uucp`.
+Press Ctrl-C to stop.
+
+To run it as a service that other computers can reach, use `sudo ./install.sh` instead. It
+works as on the Raspberry Pi below and needs systemd and port 80 to be free.
+
 ## Running on a Raspberry Pi
 
 A Pi next to the machine runs CNCDrive, and you use it from any browser on your network.
@@ -112,7 +131,7 @@ From a checkout on a Linux PC:
 deploy/build-pi.sh      # static 64-bit binary
 deploy/make-card.sh     # writes Raspberry Pi OS Lite + the app to /dev/mmcblk0 (erases it)
 deploy/update.sh user@pi-address   # later: push a new build to the Pi
-deploy/package.sh       # make the release archive in dist/
+deploy/package.sh       # make the release archive in dist/ (add x86_64 for a PC)
 ```
 
 `make-card.sh` expects the OS image in `~/Downloads/cncdrive-pi/`. A card made this way

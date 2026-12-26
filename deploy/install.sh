@@ -1,13 +1,17 @@
 #!/bin/sh
-# Install or update CNCDrive on a Raspberry Pi, from an unpacked release:
+# Install or update CNCDrive as a service (Raspberry Pi or Linux PC with systemd):
 #   sudo ./install.sh
 set -eu
 die() { echo "error: $*" >&2; exit 1; }
 cd "$(dirname "$0")"
 
 [ "$(id -u)" = 0 ] || die "run this with sudo"
-[ "$(uname -m)" = aarch64 ] || die "this build needs a 64-bit Raspberry Pi OS (this system is $(uname -m))"
 [ -f cncdrive ] && [ -f cncdrive.service ] || die "run this from the unpacked release folder"
+./cncdrive --help >/dev/null 2>&1 || die "this download is for another kind of processor (this system is $(uname -m))"
+command -v systemctl >/dev/null || die "this system has no systemd; run ./cncdrive by hand instead"
+for group in dialout video; do
+    getent group "$group" >/dev/null || die "there is no '$group' group; edit SupplementaryGroups in cncdrive.service"
+done
 
 if [ ! -s /etc/cncdrive/password ]; then
     echo "Choose a password for the web page (at least 8 characters; any user name will do)."

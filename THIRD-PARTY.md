@@ -7,7 +7,7 @@ This software is based in part on the work of the Independent JPEG Group.
 
 serialport is under the Mozilla Public License 2.0; its source is at the address given.
 
-The Raspberry Pi build also links the Rust standard library (MIT or Apache-2.0) and the
+The release builds also link the Rust standard library (MIT or Apache-2.0) and the
 musl C library (MIT).
 
 | Library | Version | Licence | Source |
