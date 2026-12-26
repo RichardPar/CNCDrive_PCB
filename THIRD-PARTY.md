@@ -1,0 +1,74 @@
+# Third-party libraries
+
+CNCDrive is built with the libraries below. They keep their own licences; the
+non-commercial terms in LICENSE.md cover only CNCDrive itself.
+
+This software is based in part on the work of the Independent JPEG Group.
+
+serialport is under the Mozilla Public License 2.0; its source is at the address given.
+
+| Library | Version | Licence | Source |
+|---|---|---|---|
+| atomic-waker | 1.1.2 | Apache-2.0 OR MIT | https://github.com/smol-rs/atomic-waker |
+| axum | 0.8.9 | MIT | https://github.com/tokio-rs/axum |
+| axum-core | 0.5.6 | MIT | https://github.com/tokio-rs/axum |
+| base64 | 0.22.1 | MIT OR Apache-2.0 | https://github.com/marshallpierce/rust-base64 |
+| bitflags | 1.3.2 | MIT/Apache-2.0 | https://github.com/bitflags/bitflags |
+| bitflags | 2.13.2 | MIT OR Apache-2.0 | https://github.com/bitflags/bitflags |
+| bytes | 1.12.2 | MIT | https://github.com/tokio-rs/bytes |
+| cfg-if | 1.0.5 | MIT OR Apache-2.0 | https://github.com/rust-lang/cfg-if |
+| errno | 0.3.15 | MIT OR Apache-2.0 | https://github.com/lambda-fairy/rust-errno |
+| form_urlencoded | 1.2.3 | MIT OR Apache-2.0 | https://github.com/servo/rust-url |
+| futures-core | 0.3.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/futures-rs |
+| futures-task | 0.3.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/futures-rs |
+| futures-util | 0.3.34 | MIT OR Apache-2.0 | https://github.com/rust-lang/futures-rs |
+| http | 1.6.0 | MIT OR Apache-2.0 | https://github.com/hyperium/http |
+| http-body | 1.1.0 | MIT | https://github.com/hyperium/http-body |
+| http-body-util | 0.1.5 | MIT | https://github.com/hyperium/http-body |
+| httparse | 1.10.1 | MIT OR Apache-2.0 | https://github.com/seanmonstar/httparse |
+| httpdate | 1.0.4 | MIT OR Apache-2.0 | https://github.com/pyfisch/httpdate |
+| hyper | 1.13.1 | MIT | https://github.com/hyperium/hyper |
+| hyper-util | 0.1.22 | MIT | https://github.com/hyperium/hyper-util |
+| i_float | 5.1.0 | MIT | https://github.com/iShape-Rust/iFloat |
+| i_key_sort | 0.12.0 | MIT | https://github.com/iShape-Rust/iKeySort |
+| i_overlay | 9.5.0 | MIT OR Apache-2.0 | https://github.com/iShape-Rust/iOverlay |
+| i_shape | 5.0.0 | MIT | https://github.com/iShape-Rust/i_shape |
+| i_tree | 0.20.0 | MIT | https://github.com/iShape-Rust/iTree |
+| itoa | 1.0.19 | MIT OR Apache-2.0 | https://github.com/dtolnay/itoa |
+| jpeg-encoder | 0.6.1 | (MIT OR Apache-2.0) AND IJG | https://github.com/vstroebel/jpeg-encoder |
+| libc | 0.2.192 | MIT OR Apache-2.0 | https://github.com/rust-lang/libc |
+| libm | 0.2.16 | MIT | https://github.com/rust-lang/compiler-builtins |
+| log | 0.4.35 | MIT OR Apache-2.0 | https://github.com/rust-lang/log |
+| matchit | 0.8.4 | MIT AND BSD-3-Clause | https://github.com/ibraheemdev/matchit |
+| memchr | 2.8.4 | Unlicense OR MIT | https://github.com/BurntSushi/memchr |
+| mime | 0.3.18 | MIT OR Apache-2.0 | https://github.com/hyperium/mime |
+| mio | 1.2.6 | MIT | https://github.com/tokio-rs/mio |
+| nix | 0.26.4 | MIT | https://github.com/nix-rust/nix |
+| percent-encoding | 2.3.2 | MIT OR Apache-2.0 | https://github.com/servo/rust-url/ |
+| pin-project-lite | 0.2.19 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project-lite |
+| proc-macro2 | 1.0.109 | MIT OR Apache-2.0 | https://github.com/dtolnay/proc-macro2 |
+| quote | 1.0.47 | MIT OR Apache-2.0 | https://github.com/dtolnay/quote |
+| ryu | 1.0.23 | Apache-2.0 OR BSL-1.0 | https://github.com/dtolnay/ryu |
+| scopeguard | 1.2.0 | MIT OR Apache-2.0 | https://github.com/bluss/scopeguard |
+| serde | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
+| serde_core | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
+| serde_derive | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
+| serde_json | 1.0.157 | MIT OR Apache-2.0 | https://github.com/serde-rs/json |
+| serde_path_to_error | 0.1.20 | MIT OR Apache-2.0 | https://github.com/dtolnay/path-to-error |
+| serde_urlencoded | 0.7.1 | MIT/Apache-2.0 | https://github.com/nox/serde_urlencoded |
+| serialport | 4.10.1 | MPL-2.0 | https://github.com/serialport/serialport-rs |
+| signal-hook-registry | 1.4.9 | MIT OR Apache-2.0 | https://github.com/vorner/signal-hook |
+| slab | 0.4.12 | MIT | https://github.com/tokio-rs/slab |
+| smallvec | 1.16.7 | MIT OR Apache-2.0 | https://github.com/smallvec/smallvec |
+| socket2 | 0.6.7 | MIT OR Apache-2.0 | https://github.com/rust-lang/socket2 |
+| syn | 3.0.10 | MIT OR Apache-2.0 | https://github.com/dtolnay/syn |
+| sync_wrapper | 1.0.3 | Apache-2.0 | https://github.com/Actyx/sync_wrapper |
+| tokio | 1.55.0 | MIT | https://github.com/tokio-rs/tokio |
+| tokio-macros | 2.7.2 | MIT | https://github.com/tokio-rs/tokio |
+| tower | 0.5.3 | MIT | https://github.com/tower-rs/tower |
+| tower-layer | 0.3.3 | MIT | https://github.com/tower-rs/tower |
+| tower-service | 0.3.3 | MIT | https://github.com/tower-rs/tower |
+| tracing | 0.1.45 | MIT | https://github.com/tokio-rs/tracing |
+| tracing-core | 0.1.37 | MIT | https://github.com/tokio-rs/tracing |
+| unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | https://github.com/dtolnay/unicode-ident |
+| zmij | 1.0.23 | MIT | https://github.com/dtolnay/zmij |

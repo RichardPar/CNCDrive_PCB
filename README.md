@@ -1,0 +1,170 @@
+# <img src="web/icon.svg" width="32" alt=""> CNCDrive
+
+PCB isolation milling for Genmitsu (GRBL 1.1) CNC machines, driven from a web page.
+
+```sh
+cargo run --release          # then open http://127.0.0.1:8087/
+```
+
+Options: `--port 8087`, `--sim-speed 20` (how much faster than real time the simulator runs).
+
+Building on Linux needs `libudev-dev`. To use a USB port your user needs to be in the
+`dialout` group.
+
+## Raspberry Pi
+
+For a Pi Zero 2 W, 3, 4 or 5 next to the machine:
+
+```sh
+deploy/build-pi.sh      # static 64-bit binary
+deploy/make-card.sh     # Raspberry Pi OS Lite + the app, written to /dev/mmcblk0 (erases it)
+deploy/update.sh        # later: push a new build to the Pi at 192.168.10.211
+```
+
+`make-card.sh` expects the OS image in `~/Downloads/cncdrive-pi/`. On the Pi the app runs
+as a service at `http://cnc.local/`, protected by the web password
+(`/etc/cncdrive/password`). SSH accepts the login password you set when writing the
+card, or your key. The connection is plain HTTP, so
+keep it on a network you trust.
+
+## Workflow
+
+1. **Board** – blank size, copper weight, FR4 thickness, side, rotation, position.
+2. **Files** – drop in Gerber copper and outline layers and Excellon drill files.
+3. **Tools** – keep a list of your bits, pick from it for each job; cutout, optional copper clearing.
+4. **Paths** – generate, inspect, download G-code (one file per tool).
+5. **Probe** – measure the surface over the area being cut; the heightmap is applied to the G-code.
+6. **Machine** – jog, zero, probe Z, run each operation.
+
+Work zero (X0 Y0) is the lower-left corner of the blank. For the bottom side, turn the
+board over left-to-right.
+The bottom side, mirrored, is the default; a design with only top copper opens on the top. Z0 is the copper surface.
+
+The board view shows the CNC table with a 10 mm grid. The grid is a sense of scale only; it is not used for positioning.
+Where the blank is drawn on the table is set on the **Board** tab; it affects only the drawing.
+
+### Cutout without an outline file
+
+If there is no outline layer a board edge is generated: a rectangle, a rounded
+rectangle, or a contour following the design, a set margin outside all copper (both
+sides) and holes. "Ignore outline file" forces this. With rounded corners the sides are
+moved out as far as needed to keep the margin at the corners.
+
+### Keeping track
+
+The Run list numbers the operations and marks each as done, stopped part-way, running or
+next. The marks survive a page refresh. They are cleared by **New board**, by changing the
+design files or blank size, and when the server restarts.
+
+### Changing tools
+
+After fitting a new bit, jog it 1–3 mm above the board, clip on the probe lead and press
+**Probe Z zero**. With a heightmap loaded it returns to the map's first point, so leave
+copper there.
+
+## Tool list
+
+**3 · Tools** holds the bits you own. V bits carry their feed, plunge and spindle speed and drills their plunge, peck and spindle speed: open a bit in
+the list to edit them. Choose the bit for a job from the dropdown. Depth, passes and overlap
+belong to the job and are set there.
+
+## Depth steps
+
+Nothing goes through the board in one pass. Drills peck down a step at a time (set on each
+drill, 0.5 mm by default), lifting out to clear chips. The end mill cuts in layers
+(**3 · Tools → Depth step**, 0.4 mm by default).
+
+## Double-sided boards
+
+Tick **Double-sided** and two pin holes are added: above and below the board on the blank's
+centre line, or at both sides if there is no room. They run first and go into the
+spoilboard. Fit pins that do not stand above the board. After the first side, turn the board
+over left-to-right onto the pins, keep the XY zero, select the other side, zero Z and probe
+again. Drilling and cutout are marked as done for both sides. Cut the board out last.
+
+## Settings and profiles
+
+Settings are saved on the computer running CNCDrive as you change them, and restored when
+it starts: `~/.config/cncdrive/settings.json`, or `/var/lib/cncdrive/` on the Pi
+(`--data-dir` overrides). **1 · Board → Profile** saves and loads named sets of all
+settings, for different materials or bits.
+
+## Spindle
+
+**6 · Machine** has manual On, Reverse and Off with a speed setting. The maximum is read
+from the controller (`$30`); set the job speed under **3 · Tools** to match it. Manual
+control is locked while a job runs: use STOP.
+
+## Webcam
+
+If the computer running CNCDrive has a USB (UVC) webcam, its picture appears in the corner
+of the board view; click it to enlarge, or use the **Camera** button to hide it. The camera
+only runs while a page is showing it. Raspberry Pi ribbon-cable cameras are not supported.
+
+## Alarms
+
+When GRBL raises an alarm the job is dropped and a red bar shows the reason, with
+**Reset** (soft reset) and **Unlock** (`$X`). After a limit alarm only Reset is heard;
+follow it with Unlock. If position may have been lost, set zero and probe again.
+
+### Lost connections
+
+If the controller stops answering for 5 seconds, any job is stopped and CNCDrive waits
+another 25 seconds on the open port. After that, or if the USB port disappears, it keeps
+reopening the port until the machine returns (also under a new name such as `ttyUSB1`), or
+until you press **Stop trying** or Disconnect. A stopped job is never resumed by itself.
+
+### Work zero after a reconnect
+
+Reopening the USB port restarts the controller, which then counts from wherever the head
+is. CNCDrive saves the work position as the machine moves (`position.json` in the data
+folder). If contact ended in an error (lost link, crash or power cut, an unexpected
+controller reset, or disconnecting during an alarm or a job) it offers to **Restore** work
+zero on reconnecting. After an ordinary Disconnect or shutdown there is no offer: set zero
+again. Run, Probe and Go to XY zero wait until you Restore or Discard.
+
+Restoring is only right if the head has not moved meanwhile. Motors without holding
+current can be pushed, and Z can sag, so probe Z again. If contact was lost while moving,
+or after a hard-limit alarm, the saved figure is approximate: check it or set zero afresh.
+
+## Safety
+
+- The USB serial path has been tested against a simulator over a pseudo-terminal,
+  **not yet against a real machine**. For the first run remove the bit (or zero Z well
+  above the board), keep a hand on the power switch, and check jog directions.
+- STOP (or Esc) does a feed hold then a soft reset. It is not an emergency stop: it
+  relies on the computer and USB link.
+- Drilling and cutout go through the board: use a sacrificial layer.
+- By default the server listens on 127.0.0.1 only. `--listen` requires `--password-file`.
+  Requests from other origins are refused.
+
+## Limits
+
+- Gerber aperture blocks (`%AB`) and aperture transforms (`%LM/LR/LS`) are rejected.
+- Routed arcs in drill files are not supported.
+- Without pin holes there is no alignment between the two sides.
+- Loaded files and the heightmap last as long as the server runs (the heightmap can be
+  exported).
+
+## Layout
+
+| Path | Contents |
+| --- | --- |
+| `src/gerber.rs`, `src/excellon.rs` | file parsers |
+| `src/geom.rs` | polygon union and offsetting |
+| `src/project.rs` | settings, placement, auto-cutout |
+| `src/cam.rs` | isolation, clearing, drilling, cutout |
+| `src/gcode.rs`, `src/heightmap.rs` | G-code and surface compensation |
+| `src/machine/` | GRBL controller, simulator, USB serial |
+| `src/server.rs`, `web/` | HTTP API and the page |
+
+`cargo test` runs the tests.
+
+## Licence
+
+**Not for commercial use.** CNCDrive is licensed under the
+[CNCDrive Noncommercial License 1.0](LICENSE.md). It comes without any warranty. The
+libraries it uses keep [their own licences](THIRD-PARTY.md).
+
+Government bodies count as commercial users. Commercial licences are available on request
+from the author.

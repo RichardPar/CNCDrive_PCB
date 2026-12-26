@@ -1,0 +1,836 @@
+//! HTTP API and the embedded web page.
+
+use crate::cam::{self, Job};
+use crate::camera::Camera;
+use crate::gcode;
+use crate::heightmap::{Grid, HeightMap};
+use crate::machine::journal::Journal;
+use crate::machine::{Command, Machine, Outcome, ProbeParams, Transport, serial, sim::Simulator};
+use crate::project::{self, DesignFile, Role, Settings, Side};
+use crate::store::{Store, Tool};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Where a run is recorded. Isolation and clearing belong to one side; on a
+/// double-sided board everything else goes right through, so counts for both.
+fn run_key(s: &Settings, op: &str) -> String {
+    if s.double_sided && !matches!(op, "isolation" | "clearing") {
+        format!("Both:{op}")
+    } else {
+        format!("{:?}:{op}", s.side)
+    }
+}
+
+const SIMULATOR: &str = "simulator";
+
+#[derive(Default)]
+struct Data {
+    settings: Settings,
+    store: Store,
+    files: Vec<(u32, DesignFile)>,
+    next_id: u32,
+    /// Bumped on every change that invalidates the toolpaths.
+    revision: u64,
+    job: Option<Arc<Job>>,
+    heightmap: Option<HeightMap>,
+    /// The heightmap came from the simulator and must not reach a real machine.
+    simulated_map: bool,
+    machine: Option<Machine>,
+    /// The connection the user asked for, to be restored if it fails.
+    wanted: Option<Wanted>,
+    /// Why the last attempt to reconnect failed.
+    retry_error: String,
+    /// What has been run on the board now on the table, keyed "side:operation".
+    runs: BTreeMap<String, RunMark>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Wanted {
+    port: String,
+    id: (u16, u16, Option<String>),
+    /// Counts the user's connects, so that a stale retry is thrown away.
+    serial: u64,
+}
+
+impl Data {
+    fn link_lost(&self) -> bool {
+        self.wanted.is_some() && self.machine.as_ref().is_some_and(|m| !m.status.lock().unwrap().connected)
+    }
+}
+
+/// Reopen a failed connection for as long as the user still wants it.
+fn keep_connected(app: App) {
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let wanted = {
+            let mut d = app.lock();
+            if !d.link_lost() {
+                continue;
+            }
+            d.collect();
+            d.wanted.clone()
+        };
+        let Some(wanted) = wanted else { continue };
+        let opened = open_link(&wanted, app.sim_speed);
+        let mut d = app.lock();
+        // The user may have disconnected or connected while the port was opening.
+        if d.wanted.as_ref() != Some(&wanted) || !d.link_lost() {
+            continue;
+        }
+        match opened.and_then(|(link, path)| start(&app, link, &path)) {
+            Ok(m) => {
+                m.status.lock().unwrap().message = "Reconnected. Any job that was running has been stopped.".into();
+                d.machine = Some(m);
+                d.retry_error.clear();
+            }
+            Err(e) => d.retry_error = e,
+        }
+    }
+}
+
+fn open_link(wanted: &Wanted, sim_speed: f64) -> Result<(Box<dyn Transport>, String), String> {
+    if wanted.port == SIMULATOR {
+        return Ok((Box::new(Simulator::new(sim_speed)), wanted.port.clone()));
+    }
+    let ports = serial::list();
+    let path = serial::find(&ports, &wanted.port, &wanted.id).ok_or("waiting for the USB port")?.path.clone();
+    Ok((Box::new(serial::Serial::open(&path)?), path))
+}
+
+fn start(app: &App, link: Box<dyn Transport>, port: &str) -> Result<Machine, String> {
+    let journal = if port == SIMULATOR { &app.sim_journal } else { &app.journal };
+    Machine::connect_with(link, port, Some(journal.clone())).map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct RunMark {
+    done: bool,
+    percent: usize,
+    /// Seconds since the Unix epoch.
+    at: u64,
+}
+
+impl Data {
+    fn changed(&mut self) {
+        self.revision += 1;
+        self.job = None;
+    }
+
+    /// Move finished probe runs and program runs into the project.
+    fn collect(&mut self) {
+        let Some(m) = &self.machine else { return };
+        let mut status = m.status.lock().unwrap();
+        let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        for o in status.outcomes.drain(..) {
+            let percent = o.done * 100 / o.total.max(1);
+            let mark = RunMark { done: o.completed, percent, at };
+            // A later aborted repeat does not undo a finished run.
+            if o.completed || !self.runs.get(&o.id).is_some_and(|r| r.done) {
+                self.runs.insert(o.id, mark);
+            }
+        }
+        if let Some(map) = status.probed.take() {
+            self.simulated_map = status.port == SIMULATOR;
+            self.heightmap = Some(map);
+        }
+    }
+
+    /// Show the bottom side when a design has one, otherwise the top.
+    fn choose_side(&mut self, added: Role) {
+        let has_bottom = self.files.iter().any(|f| f.1.role == Role::BottomCopper);
+        let side = match added {
+            Role::BottomCopper => Side::Bottom,
+            Role::TopCopper if !has_bottom => Side::Top,
+            _ => return,
+        };
+        if side != self.settings.side {
+            self.settings.side = side;
+            self.heightmap = None;
+            self.store.remember(&self.settings);
+        }
+    }
+
+    /// Marks for the operations of the side now selected.
+    fn run_marks(&self) -> BTreeMap<String, RunMark> {
+        self.runs
+            .iter()
+            .filter_map(|(k, v)| {
+                let (_, op) = k.split_once(':')?;
+                (run_key(&self.settings, op) == *k).then(|| (op.to_string(), v.clone()))
+            })
+            .collect()
+    }
+
+    /// Adopt new settings, dropping whatever they make wrong.
+    fn apply(&mut self, mut s: Settings) {
+        self.collect();
+        self.store.sync_bits(&mut s);
+        let old = &self.settings;
+        let new_blank = old.pcb_width != s.pcb_width || old.pcb_height != s.pcb_height;
+        // A different or flipped board needs probing again.
+        if new_blank || old.side != s.side {
+            self.heightmap = None;
+        }
+        if new_blank {
+            self.runs.clear();
+        }
+        self.settings = s;
+        self.store.remember(&self.settings);
+        self.changed();
+    }
+
+    fn files(&self) -> Vec<DesignFile> {
+        self.files.iter().map(|f| f.1.clone()).collect()
+    }
+}
+
+#[derive(Clone)]
+struct App {
+    data: Arc<Mutex<Data>>,
+    sim_speed: f64,
+    camera: Camera,
+    /// Last known positions, the simulator's kept apart from the real machine's.
+    journal: Arc<Journal>,
+    sim_journal: Arc<Journal>,
+}
+
+impl App {
+    fn lock(&self) -> MutexGuard<'_, Data> {
+        // A panic while holding the lock leaves plain data; carry on with it.
+        self.data.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+struct ApiError(String);
+
+impl<E: Into<String>> From<E> for ApiError {
+    fn from(e: E) -> Self {
+        ApiError(e.into())
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (StatusCode::BAD_REQUEST, Json(json!({ "error": self.0 }))).into_response()
+    }
+}
+
+type Api<T> = Result<T, ApiError>;
+
+/// Stops the machine if a job is under way; used when the server shuts down.
+pub struct Shutdown(Arc<Mutex<Data>>);
+
+impl Shutdown {
+    pub async fn stop_machine(&self) {
+        let busy = {
+            let d = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            d.machine.as_ref().is_some_and(|m| m.send(Command::Disconnect).is_ok())
+        };
+        if busy {
+            // Give the feed hold and reset, and the saved position, time to get out.
+            tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        }
+    }
+}
+
+/// Who may use the server.
+#[derive(Debug, Clone)]
+pub enum Access {
+    /// Only programs on this computer (the server listens on loopback).
+    Local { port: u16 },
+    /// Anyone on the network who knows the password.
+    Password(Arc<str>),
+}
+
+/// `data_dir` is where settings and profiles are kept; `None` forgets them.
+pub fn router(access: Access, sim_speed: f64, data_dir: Option<PathBuf>) -> (Router, Shutdown) {
+    let journal = Journal::open(data_dir.as_ref().map(|d| d.join("position.json")));
+    let store = Store::open(data_dir);
+    let mut settings = store.last();
+    store.sync_bits(&mut settings);
+    let data = Data { settings, store, ..Data::default() };
+    let app = App { data: Arc::new(Mutex::new(data)), sim_speed, camera: Camera::default(), journal, sim_journal: Journal::open(None) };
+    let shutdown = Shutdown(app.data.clone());
+    let watched = app.clone();
+    std::thread::spawn(move || keep_connected(watched));
+    let page = |mime: &'static str, body: &'static str| {
+        get(move || async move { ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-cache")], body) })
+    };
+    let router = Router::new()
+        .route("/", page("text/html; charset=utf-8", include_str!("../web/index.html")))
+        .route("/app.js", page("text/javascript; charset=utf-8", include_str!("../web/app.js")))
+        .route("/icon.svg", page("image/svg+xml", include_str!("../web/icon.svg")))
+        .route(
+            "/icon-180.png",
+            get(|| async { ([(header::CONTENT_TYPE, "image/png")], include_bytes!("../web/icon-180.png")) }),
+        )
+        .route(
+            "/about",
+            get(|| async {
+                Html(include_str!("../web/about.html").replace("{{version}}", env!("CARGO_PKG_VERSION")))
+            }),
+        )
+        .route("/license", page("text/plain; charset=utf-8", include_str!("../LICENSE.md")))
+        .route("/third-party", page("text/plain; charset=utf-8", include_str!("../THIRD-PARTY.md")))
+        .route("/style.css", page("text/css; charset=utf-8", include_str!("../web/style.css")))
+        .route("/api/state", get(state))
+        .route("/api/settings", put(set_settings))
+        .route("/api/profiles", post(profile_action))
+        .route("/api/tools", put(set_tools))
+        .route("/api/files", post(add_file))
+        .route("/api/files/{id}", put(set_role).delete(remove_file))
+        .route("/api/preview", get(preview))
+        .route("/api/toolpaths", get(current_toolpaths).post(toolpaths))
+        .route("/api/gcode/{op}", get(download))
+        .route("/api/heightmap", put(import_map).delete(clear_map))
+        .route("/api/machine", get(machine_status).post(machine_action))
+        .route("/api/ports", get(ports))
+        .route("/api/camera", get(camera_info))
+        .route("/api/camera/frame", get(camera_frame))
+        .layer(DefaultBodyLimit::max(48 * 1024 * 1024))
+        .layer(middleware::from_fn_with_state(access, guard))
+        .with_state(app);
+    (router, shutdown)
+}
+
+/// Whether the request carries the password (as HTTP Basic, any user name).
+fn has_password(headers: &HeaderMap, password: &str) -> bool {
+    let Some(given) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Basic "))
+        .and_then(|v| BASE64.decode(v).ok())
+    else {
+        return false;
+    };
+    let Some(colon) = given.iter().position(|&b| b == b':') else { return false };
+    let given = &given[colon + 1..];
+    // Compare every byte so the time taken says nothing about where it differs.
+    given.len() == password.len()
+        && given.iter().zip(password.bytes()).fold(0, |d, (a, b)| d | (a ^ b)) == 0
+}
+
+/// This server moves a physical machine: only its own page may talk to it.
+///
+/// Locally, checking Host defeats DNS rebinding. On a network the password does
+/// that. Checking Origin defeats cross-site posts in both cases.
+async fn guard(State(access): State<Access>, headers: HeaderMap, req: Request, next: Next) -> Response {
+    let text = |name| headers.get(name).and_then(|v: &axum::http::HeaderValue| v.to_str().ok());
+    let Some(host) = text(header::HOST) else {
+        return (StatusCode::FORBIDDEN, "no Host header").into_response();
+    };
+    let same_origin = headers
+        .get(header::ORIGIN)
+        .is_none_or(|o| o.to_str().is_ok_and(|o| o == format!("http://{host}")));
+    let local_host = |port: u16| host == format!("127.0.0.1:{port}") || host == format!("localhost:{port}");
+    match &access {
+        Access::Local { port } if !local_host(*port) => {
+            (StatusCode::FORBIDDEN, "only local requests are accepted").into_response()
+        }
+        _ if !same_origin => (StatusCode::FORBIDDEN, "cross-site request refused").into_response(),
+        Access::Password(password) if !has_password(&headers, password) => {
+            if headers.contains_key(header::AUTHORIZATION) {
+                // Slow down guessing.
+                tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+            }
+            (
+                StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, "Basic realm=\"CNCDrive\", charset=\"UTF-8\"")],
+                "password required",
+            )
+                .into_response()
+        }
+        _ => next.run(req).await,
+    }
+}
+
+async fn state(State(app): State<App>) -> Json<Value> {
+    let mut d = app.lock();
+    d.collect();
+    let files: Vec<Value> = d
+        .files
+        .iter()
+        .map(|(id, f)| json!({ "id": id, "name": f.name, "role": f.role, "warnings": f.warnings() }))
+        .collect();
+    let s = &d.settings;
+    Json(json!({
+        "settings": s,
+        "profiles": {
+            "names": d.store.names().collect::<Vec<_>>(),
+            "active": d.store.active(),
+            "modified": d.store.modified(s),
+            "problem": d.store.problem,
+        },
+        "fresh": d.store.fresh,
+        "tools": d.store.tools(),
+        "files": files,
+        "heightmap": d.heightmap,
+        "derived": {
+            "cut_width": s.cut_width(),
+            "iso_depth": s.iso_depth(),
+            "board_thickness": s.board_thickness(),
+        },
+        "options": { "substrates": project::SUBSTRATES_MM, "copper": project::COPPER_UM },
+    }))
+}
+
+async fn set_settings(State(app): State<App>, Json(s): Json<Settings>) -> Api<Json<Value>> {
+    s.validate()?;
+    app.lock().apply(s);
+    Ok(Json(json!({})))
+}
+
+async fn set_tools(State(app): State<App>, Json(tools): Json<Vec<Tool>>) -> Api<Json<Value>> {
+    let mut d = app.lock();
+    d.store.set_tools(tools)?;
+    // An edit to the bit in use takes effect at once.
+    let mut s = d.settings.clone();
+    d.store.sync_bits(&mut s);
+    if s != d.settings {
+        d.apply(s);
+    }
+    Ok(Json(json!({})))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", content = "name", rename_all = "snake_case")]
+enum ProfileAction {
+    Save(String),
+    Load(String),
+    Delete(String),
+}
+
+async fn profile_action(State(app): State<App>, Json(a): Json<ProfileAction>) -> Api<Json<Value>> {
+    let mut d = app.lock();
+    match a {
+        ProfileAction::Save(name) => {
+            let current = d.settings.clone();
+            d.store.save_profile(&name, &current)?;
+        }
+        ProfileAction::Load(name) => {
+            let s = d.store.load_profile(&name)?;
+            d.apply(s);
+        }
+        ProfileAction::Delete(name) => d.store.delete_profile(&name)?,
+    }
+    Ok(Json(json!({})))
+}
+
+#[derive(Deserialize)]
+struct NewFile {
+    name: String,
+    content: String,
+}
+
+async fn add_file(State(app): State<App>, Json(f): Json<NewFile>) -> Api<Json<Value>> {
+    let file = tokio::task::spawn_blocking(move || {
+        DesignFile::load(&f.name, &f.content).map_err(|e| format!("{}: {e}", f.name))
+    })
+    .await
+    .map_err(|_| "the file could not be parsed")??;
+    let mut d = app.lock();
+    // Loading a file again replaces it.
+    d.files.retain(|x| x.1.name != file.name);
+    d.next_id += 1;
+    let id = d.next_id;
+    let role = file.role;
+    d.files.push((id, file));
+    d.choose_side(role);
+    d.runs.clear();
+    d.changed();
+    Ok(Json(json!({ "id": id })))
+}
+
+#[derive(Deserialize)]
+struct NewRole {
+    role: Role,
+}
+
+async fn set_role(State(app): State<App>, Path(id): Path<u32>, Json(r): Json<NewRole>) -> Api<Json<Value>> {
+    let mut d = app.lock();
+    let f = d.files.iter_mut().find(|f| f.0 == id).ok_or("no such file")?;
+    if matches!(f.1.content, project::Content::Drill(_)) != (r.role == Role::Drill) && r.role != Role::Ignore {
+        return Err("that role does not suit this kind of file".into());
+    }
+    f.1.role = r.role;
+    d.changed();
+    Ok(Json(json!({})))
+}
+
+async fn remove_file(State(app): State<App>, Path(id): Path<u32>) -> Json<Value> {
+    let mut d = app.lock();
+    d.files.retain(|f| f.0 != id);
+    d.runs.clear();
+    d.changed();
+    Json(json!({}))
+}
+
+async fn preview(State(app): State<App>) -> Api<Json<Value>> {
+    let (files, s) = {
+        let d = app.lock();
+        (d.files(), d.settings.clone())
+    };
+    let v = tokio::task::spawn_blocking(move || {
+        let p = project::place(&files, &s);
+        json!({
+            "copper": p.copper,
+            "outline": p.outline,
+            "holes": p.holes.iter().map(|h| json!({ "at": h.at, "to": h.to, "dia": h.dia })).collect::<Vec<_>>(),
+            "bounds": p.bounds,
+            "generated_outline": p.generated_outline,
+            "align": p.align,
+            "cutout": cam::cutout_marks(&p, &s),
+            "warnings": p.warnings,
+            "grid": Grid::plan(p.cut_area(&s), &s).ok(),
+        })
+    })
+    .await
+    .map_err(|_| "preview failed")?;
+    Ok(Json(v))
+}
+
+async fn toolpaths(State(app): State<App>) -> Api<Json<Value>> {
+    let (files, s, revision) = {
+        let d = app.lock();
+        (d.files(), d.settings.clone(), d.revision)
+    };
+    if files.is_empty() {
+        return Err("load some design files first".into());
+    }
+    let job = tokio::task::spawn_blocking(move || Arc::new(cam::generate(&project::place(&files, &s), &s)))
+        .await
+        .map_err(|_| "toolpath generation failed")?;
+    let mut d = app.lock();
+    if d.revision != revision {
+        return Err("the project changed while generating; try again".into());
+    }
+    d.job = Some(job.clone());
+    Ok(Json(serde_json::to_value(&*job).map_err(|e| e.to_string())?))
+}
+
+/// The toolpaths already generated, if nothing has changed since.
+async fn current_toolpaths(State(app): State<App>) -> Json<Value> {
+    let job = app.lock().job.clone();
+    Json(json!(job.as_deref()))
+}
+
+/// The G-code for one operation, checked against the machine and heightmap.
+fn build_program(d: &Data, op: &str, compensate: bool) -> Result<(String, Vec<String>), String> {
+    let job = d.job.as_ref().ok_or("generate the toolpaths first")?;
+    let o = job.operations.iter().find(|o| o.id == op).ok_or("no such operation")?;
+    let s = &d.settings;
+    let points = || o.paths.iter().flatten().map(|p| [p[0], p[1]]).chain(o.drills.iter().copied());
+    let b = crate::geom::Bounds::of(points());
+    if b.max[0] > s.travel_x || b.max[1] > s.travel_y || b.width() > s.travel_x || b.height() > s.travel_y {
+        return Err("this toolpath is larger than the machine's travel".into());
+    }
+    // Pin holes go deep and lie outside the board area: no compensation.
+    let map = if compensate && o.id != "align" {
+        let m = d.heightmap.as_ref().ok_or("there is no heightmap; probe the board or turn compensation off")?;
+        // Cutout and isolation may run slightly past the probed area.
+        if !points().all(|p| m.covers(p, s.probe_spacing / 2.0 + s.mill_tool)) {
+            return Err("the heightmap does not cover this toolpath; probe the board again".into());
+        }
+        Some(m)
+    } else {
+        None
+    };
+    Ok((o.name.clone(), gcode::program(o, s.safe_z, map)))
+}
+
+#[derive(Deserialize)]
+struct Compensate {
+    #[serde(default)]
+    comp: bool,
+}
+
+async fn download(State(app): State<App>, Path(op): Path<String>, Query(q): Query<Compensate>) -> Api<Response> {
+    let mut d = app.lock();
+    d.collect();
+    let (_, lines) = build_program(&d, &op, q.comp)?;
+    // `op` matched an operation id, so it is safe to use in a header.
+    let disposition = format!("attachment; filename=\"{op}.nc\"");
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8".to_string()),
+            (header::CONTENT_DISPOSITION, disposition),
+        ],
+        lines.join("\n") + "\n",
+    )
+        .into_response())
+}
+
+async fn import_map(State(app): State<App>, Json(m): Json<HeightMap>) -> Api<Json<Value>> {
+    m.validate()?;
+    let mut d = app.lock();
+    d.collect();
+    d.heightmap = Some(m);
+    d.simulated_map = false;
+    Ok(Json(json!({})))
+}
+
+async fn clear_map(State(app): State<App>) -> Json<Value> {
+    let mut d = app.lock();
+    d.collect();
+    d.heightmap = None;
+    Json(json!({}))
+}
+
+async fn machine_status(State(app): State<App>) -> Json<Value> {
+    let mut d = app.lock();
+    let had = d.heightmap.is_some();
+    let before = d.heightmap.as_ref().map(|m| m.z.clone());
+    d.collect();
+    let new_map = d.heightmap.is_some() && (!had || d.heightmap.as_ref().map(|m| &m.z) != before.as_ref());
+    let status = d.machine.as_ref().map(|m| m.status.lock().unwrap().clone());
+    // The running task's side is part of its id; the page wants the operation.
+    let running = status.as_ref().and_then(|s| s.task.as_ref()).and_then(|t| {
+        let (_, op) = t.id.split_once(':')?;
+        (run_key(&d.settings, op) == t.id).then(|| op.to_string())
+    });
+    let reconnecting = d.link_lost().then(|| {
+        json!({ "port": d.wanted.as_ref().map(|w| &w.port), "error": d.retry_error })
+    });
+    Json(json!({
+        "status": status, "new_map": new_map, "runs": d.run_marks(), "running": running,
+        "reconnecting": reconnecting,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum Action {
+    Connect { port: String },
+    Disconnect,
+    Jog { x: f64, y: f64, z: f64, feed: f64 },
+    JogCancel,
+    ZeroXy,
+    ZeroZ,
+    GotoZero,
+    RestoreZero,
+    DiscardZero,
+    Unlock,
+    Spindle { dir: String, speed: f64 },
+    Home,
+    Probe,
+    TouchOff,
+    Run { op: String, compensate: bool },
+    Pause,
+    Resume,
+    Abort,
+    Reset,
+    /// Forget what has been run: a fresh blank is on the table.
+    ClearRuns,
+}
+
+fn probe_params(s: &Settings) -> ProbeParams {
+    ProbeParams { feed: s.probe_feed, depth: s.probe_depth, clearance: s.probe_clearance }
+}
+
+async fn camera_info() -> Json<Value> {
+    let found = tokio::task::spawn_blocking(Camera::detect).await.ok().flatten();
+    Json(json!(found))
+}
+
+#[derive(Deserialize)]
+struct After {
+    #[serde(default)]
+    after: u64,
+}
+
+async fn camera_frame(State(app): State<App>, Query(q): Query<After>) -> Api<Response> {
+    let (seq, jpeg) = tokio::task::spawn_blocking(move || app.camera.frame(q.after))
+        .await
+        .map_err(|_| "webcam failed")??;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/jpeg".to_string()),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+            (header::HeaderName::from_static("x-frame"), seq.to_string()),
+        ],
+        jpeg.to_vec(),
+    )
+        .into_response())
+}
+
+async fn ports() -> Json<Value> {
+    Json(json!(serial::list()))
+}
+
+async fn connect(app: &App, port: String) -> Api<Json<Value>> {
+    let already = |d: &Data| d.machine.as_ref().is_some_and(|m| m.status.lock().unwrap().connected);
+    if already(&app.lock()) {
+        return Err("already connected; disconnect first".into());
+    }
+    let mut id = Default::default();
+    let link: Box<dyn Transport> = if port == SIMULATOR {
+        Box::new(Simulator::new(app.sim_speed))
+    } else {
+        // Only ports the system reports as USB serial may be opened.
+        let found = serial::list().into_iter().find(|p| p.path == port);
+        id = found.ok_or("that USB serial port is not attached")?.id;
+        let path = port.clone();
+        // Opening waits for the board to reset, so keep it off the async threads.
+        let link = tokio::task::spawn_blocking(move || serial::Serial::open(&path))
+            .await
+            .map_err(|_| "could not open the port")??;
+        Box::new(link)
+    };
+    let mut d = app.lock();
+    if already(&d) {
+        return Err("already connected; disconnect first".into());
+    }
+    d.collect();
+    if port != SIMULATOR && d.simulated_map {
+        d.heightmap = None;
+        d.simulated_map = false;
+    }
+    d.machine = Some(start(app, link, &port)?);
+    let serial = d.wanted.as_ref().map_or(0, |w| w.serial + 1);
+    d.wanted = Some(Wanted { port, id, serial });
+    d.retry_error.clear();
+    Ok(Json(json!({})))
+}
+
+async fn machine_action(State(app): State<App>, Json(a): Json<Action>) -> Api<Json<Value>> {
+    if let Action::Connect { port } = a {
+        return connect(&app, port).await;
+    }
+    let mut d = app.lock();
+    d.collect();
+    if let Action::ClearRuns = a {
+        d.runs.clear();
+        return Ok(Json(json!({})));
+    }
+    if let Action::Disconnect = a {
+        // A job cut off by disconnecting still shows as stopped.
+        if let Some(m) = &d.machine {
+            let mut status = m.status.lock().unwrap();
+            if let Some(t) = status.task.as_ref().filter(|t| t.kind == "run") {
+                let o = Outcome { id: t.id.clone(), completed: false, done: t.done, total: t.total };
+                status.outcomes.push(o);
+            }
+        }
+        d.collect();
+        d.machine = None;
+        d.wanted = None;
+        return Ok(Json(json!({})));
+    }
+    let s = d.settings.clone();
+    d.machine.as_ref().ok_or("connect to a machine first")?;
+    let line = |l: String| Command::Line(l);
+    let new_origin = matches!(a, Action::ZeroXy);
+    let command = match a {
+        Action::Jog { x, y, z, feed } => {
+            if ![x, y, z, feed].iter().all(|v| v.is_finite()) || x.abs().max(y.abs()) > 100.0 || z.abs() > 10.0 {
+                return Err("jog distance out of range".into());
+            }
+            let n = gcode::num;
+            line(format!("$J=G91 G21 X{} Y{} Z{} F{}", n(x), n(y), n(z), n(feed.clamp(1.0, 2000.0))))
+        }
+        Action::JogCancel => Command::Realtime(0x85),
+        Action::ZeroXy => line("G10 L20 P1 X0 Y0".into()),
+        Action::ZeroZ => line("G10 L20 P1 Z0".into()),
+        // Z is left where it is: the operator judges the clearance.
+        Action::GotoZero => {
+            // Zero is not where the user thinks until this is settled.
+            if d.machine.as_ref().is_some_and(|m| m.status.lock().unwrap().restore.is_some()) {
+                return Err("restore or discard the saved work zero first".into());
+            }
+            line("G90 G0 X0 Y0".into())
+        }
+        Action::RestoreZero => Command::Restore,
+        Action::DiscardZero => Command::DiscardRestore,
+        Action::Unlock => line("$X".into()),
+        Action::Spindle { dir, speed } => {
+            let dir = ["off", "cw", "ccw"].into_iter().find(|d| *d == dir).ok_or("unknown spindle direction")?;
+            if !speed.is_finite() || !(0.0..=100_000.0).contains(&speed) {
+                return Err("spindle speed out of range".into());
+            }
+            Command::Spindle { dir, speed }
+        }
+        Action::Home => line("$H".into()),
+        Action::Probe => {
+            let area = project::place(&d.files(), &s).cut_area(&s);
+            Command::Probe { grid: Grid::plan(area, &s)?, params: probe_params(&s) }
+        }
+        Action::TouchOff => Command::TouchOff {
+            // Re-zero where the heightmap was zeroed, so it still applies.
+            at: d.heightmap.as_ref().map(|h| h.grid.visit(0).1),
+            params: probe_params(&s),
+        },
+        Action::Run { op, compensate } => {
+            let (name, lines) = build_program(&d, &op, compensate)?;
+            Command::Run { id: run_key(&s, &op), name, lines }
+        }
+        Action::Pause => Command::Realtime(b'!'),
+        Action::Resume => Command::Realtime(b'~'),
+        Action::Abort => Command::Abort,
+        Action::Reset => Command::Reset,
+        Action::Connect { .. } | Action::Disconnect | Action::ClearRuns => unreachable!("handled above"),
+    };
+    // Moving XY zero or starting a new probe makes the old heightmap wrong.
+    let stale_map = matches!(command, Command::Probe { .. }) || new_origin;
+    d.machine.as_ref().ok_or("connect to a machine first")?.request(command)?;
+    if stale_map {
+        d.heightmap = None;
+    }
+    Ok(Json(json!({})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// A link that has just been pulled out.
+    struct Dead;
+
+    impl Transport for Dead {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn read_line(&mut self, _: Duration) -> std::io::Result<Option<String>> {
+            Err(std::io::ErrorKind::UnexpectedEof.into())
+        }
+    }
+
+    #[test]
+    fn a_lost_link_is_reopened() {
+        let app = App {
+            data: Arc::default(),
+            sim_speed: 5000.0,
+            camera: Camera::default(),
+            journal: Journal::open(None),
+            sim_journal: Journal::open(None),
+        };
+        {
+            let mut d = app.lock();
+            d.machine = Some(Machine::connect(Box::new(Dead), SIMULATOR).unwrap());
+            d.wanted = Some(Wanted { port: SIMULATOR.into(), id: Default::default(), serial: 0 });
+        }
+        let watched = app.clone();
+        std::thread::spawn(move || keep_connected(watched));
+        let start = Instant::now();
+        loop {
+            let status = app.lock().machine.as_ref().map(|m| m.status.lock().unwrap().clone());
+            if status.is_some_and(|s| s.connected && s.state == "Idle") {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "never reconnected");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
