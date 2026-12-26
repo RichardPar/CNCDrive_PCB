@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install or update CNCDrive as a service (Raspberry Pi or Linux PC with systemd):
+# Install or update CNCDrive as a service (any 64-bit ARM or x86 Linux with systemd):
 #   sudo ./install.sh
 set -eu
 die() { echo "error: $*" >&2; exit 1; }

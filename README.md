@@ -81,28 +81,30 @@ To use the CNC, your user needs to be in the `dialout` group
 Press Ctrl-C to stop.
 
 To run it as a service that other computers can reach, use `sudo ./install.sh` instead. It
-works as on the Raspberry Pi below and needs systemd and port 80 to be free.
+works as on an ARM board, described below and needs systemd and port 80 to be free.
 
-## Running on a Raspberry Pi
+## Running on an ARM board
 
-A Pi next to the machine runs CNCDrive, and you use it from any browser on your network.
+A small 64-bit ARM Linux board next to the machine, such as a Raspberry Pi, runs CNCDrive,
+and you use it from any browser on your network.
 
-**You need:** a Pi 3, 4, 5 or Zero 2 W with **64-bit** Raspberry Pi OS (Lite is enough), a
-network connection, and a USB cable to the CNC. A USB webcam is optional.
+**You need:** a board running **64-bit** Linux with systemd (tried on a Raspberry Pi 3B with
+Raspberry Pi OS Lite), a network connection, and a USB cable to the CNC. A USB webcam is
+optional. 32-bit systems are not covered by this download.
 
 ### Install a release
 
-Download `cncdrive-<version>-raspberrypi-arm64.tar.gz` from the
-[releases page](https://github.com/RichardPar/CNCDrive_PCB/releases) onto the Pi, then:
+Download `cncdrive-<version>-linux-arm64.tar.gz` from the
+[releases page](https://github.com/RichardPar/CNCDrive_PCB/releases) onto the board, then:
 
 ```sh
-tar xzf cncdrive-*-raspberrypi-arm64.tar.gz
-cd cncdrive-*-raspberrypi-arm64
+tar xzf cncdrive-*-linux-arm64.tar.gz
+cd cncdrive-*-linux-arm64
 sudo ./install.sh
 ```
 
 The installer asks for a web password, then starts CNCDrive as a service that comes back
-after every reboot. Open `http://<your-pi-name>.local/`; any user name will do.
+after every reboot. Open `http://<board-name>.local/`; any user name will do.
 
 To **update**, do the same with a newer release. Your settings are kept. Updating restarts
 the program, so never do it while a job is running.
@@ -119,7 +121,7 @@ sudo systemctl disable --now cncdrive   # stop it and keep it from starting
 - Settings, tools and the saved position are in `/var/lib/cncdrive/`.
 - The web password is in `/etc/cncdrive/password`. Delete it and run `install.sh` again to
   choose a new one.
-- It uses port 80, so no other web server can run on the same Pi.
+- It uses port 80, so no other web server can run on the same board.
 - The connection is plain HTTP: keep it on a network you trust, never on the internet.
 - If the CNC is not listed under **6 · Machine**, check the cable and press **Rescan USB**.
 
@@ -129,7 +131,7 @@ From a checkout on a Linux PC:
 
 ```sh
 deploy/build-pi.sh      # static 64-bit binary
-deploy/make-card.sh     # writes Raspberry Pi OS Lite + the app to /dev/mmcblk0 (erases it)
+deploy/make-card.sh     # Raspberry Pi only: writes Raspberry Pi OS Lite + the app to /dev/mmcblk0 (erases it)
 deploy/update.sh user@pi-address   # later: push a new build to the Pi
 deploy/package.sh       # make the release archive in dist/ (add x86_64 for a PC)
 ```

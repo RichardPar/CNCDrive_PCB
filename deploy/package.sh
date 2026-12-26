@@ -1,11 +1,11 @@
 #!/bin/sh
 # Build a release archive in dist/.
-#   deploy/package.sh            Raspberry Pi (64-bit ARM)
+#   deploy/package.sh            64-bit ARM Linux (Raspberry Pi and other boards)
 #   deploy/package.sh x86_64     64-bit Linux PC
 set -eu
 cd "$(dirname "$0")/.."
 case ${1:-arm64} in
-    arm64) TARGET=aarch64-unknown-linux-musl; SUFFIX=raspberrypi-arm64 ;;
+    arm64) TARGET=aarch64-unknown-linux-musl; SUFFIX=linux-arm64 ;;
     x86_64) TARGET=x86_64-unknown-linux-musl; SUFFIX=linux-x86_64 ;;
     *) echo "usage: $0 [arm64|x86_64]" >&2; exit 1 ;;
 esac
