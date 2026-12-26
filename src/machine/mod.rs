@@ -250,6 +250,7 @@ impl Machine {
                 saved_at: Instant::now(),
                 expect_banner: false,
                 silent: false,
+                homing: None,
             };
             let result = w.run();
             let mut s = w.status.lock().unwrap();
@@ -333,6 +334,8 @@ struct Worker {
     expect_banner: bool,
     /// The controller has stopped answering.
     silent: bool,
+    /// A `$H` is awaiting its reply: how many replies away it is.
+    homing: Option<usize>,
 }
 
 impl Worker {
@@ -426,6 +429,9 @@ impl Worker {
                         self.quiet_limit = HOMING_LIMIT;
                     }
                     self.manual += 1;
+                    if l == "$H" {
+                        self.homing = Some(self.manual);
+                    }
                     self.write_line(&l)?;
                 }
             }
@@ -584,9 +590,16 @@ impl Worker {
         // While a restore is pending, keep saving what it would restore, so
         // that jogging and reconnecting again do not lose it.
         let pending = s.restore;
+        // Homing travel is not a jog: keep the figure from before it.
+        let homing = self.homing.is_some() && pending.is_some();
         let new = Saved {
-            wpos: pending.map_or(s.wpos, |r| r.now(s.mpos)),
-            moving: s.task.is_some()
+            wpos: match pending {
+                Some(_) if homing => journal.load().map_or(s.wpos, |old| old.wpos),
+                Some(r) => r.now(s.mpos),
+                None => s.wpos,
+            },
+            moving: homing
+                || s.task.is_some()
                 || matches!(s.state.as_str(), "Run" | "Jog" | "Home")
                 || pending.is_some_and(|r| r.moving),
             lost: self.lost || pending.is_some_and(|r| r.lost),
@@ -679,8 +692,11 @@ impl Worker {
             self.offsets_read |= entry.starts_with("G54:");
             self.status.lock().unwrap().offset(entry);
         } else if line == "ok" {
+            self.homing_reply(true);
             self.acknowledge();
         } else if let Some(code) = line.strip_prefix("error:") {
+            // A refused `$H` moves nothing, so a pending restore still holds.
+            self.homing_reply(false);
             if self.status.lock().unwrap().alarm.is_some() {
                 // Lines still queued when the alarm hit are refused: expected.
                 self.manual = self.manual.saturating_sub(1);
@@ -699,6 +715,7 @@ impl Worker {
         } else if line.starts_with("Grbl ") {
             // The controller restarted: whatever was queued is gone.
             self.manual = 0;
+            self.homing = None;
             self.quiet_limit = QUIET_LIMIT;
             if self.task.is_some() {
                 self.task = None;
@@ -713,6 +730,23 @@ impl Worker {
             }
         }
         Ok(())
+    }
+
+    /// Homing gives the machine new coordinates, in which a pending restore
+    /// means nothing.
+    fn homing_reply(&mut self, ok: bool) {
+        match self.homing {
+            Some(n) if n > 1 => self.homing = Some(n - 1),
+            Some(_) => {
+                self.homing = None;
+                let mut s = self.status.lock().unwrap();
+                if ok && s.restore.take().is_some() {
+                    self.lost = false;
+                    s.message = "Homed. The saved work zero was dropped; check zero before cutting.".into();
+                }
+            }
+            None => {}
+        }
     }
 
     /// Drop the current job but leave the controller in Alarm, so that the
@@ -733,9 +767,15 @@ impl Worker {
         }
         self.manual = 0;
         self.task = None;
+        // Homing that fails part way leaves the head somewhere unknown.
+        let homing_failed = self.homing.take().is_some() && matches!(code, "6" | "7" | "8" | "9");
         let mut s = self.status.lock().unwrap();
         s.end_task(false);
         s.message.clear();
+        if homing_failed && s.restore.take().is_some() {
+            self.lost = true;
+            s.message = "Homing failed, so the saved work zero was dropped. Set zero again.".into();
+        }
         s.state = "Alarm".into();
         s.alarm = Some(format!("ALARM {code}: {why}"));
     }
@@ -1044,6 +1084,52 @@ mod tests {
         let (m, _) = open();
         wait(&m, |_| journal.load().is_some_and(|s| !s.clean));
         assert!(m.status.lock().unwrap().restore.is_none());
+    }
+
+    /// A controller with homing switched off.
+    struct NoHoming(sim::Simulator, VecDeque<String>);
+
+    impl Transport for NoHoming {
+        fn write(&mut self, data: &[u8]) -> io::Result<()> {
+            if data == b"$H\n" {
+                self.1.push_back("error:5".into());
+                return Ok(());
+            }
+            self.0.write(data)
+        }
+        fn read_line(&mut self, timeout: Duration) -> io::Result<Option<String>> {
+            match self.1.pop_front() {
+                Some(l) => Ok(Some(l)),
+                None => self.0.read_line(timeout),
+            }
+        }
+    }
+
+    /// A journal whose position disagrees with a freshly started simulator.
+    fn stale_journal() -> Arc<Journal> {
+        let journal = Journal::open(None);
+        journal.save(Saved { wpos: [5.0, 6.0, 7.0], moving: false, lost: false, clean: false, at: 0 });
+        journal
+    }
+
+    #[test]
+    fn homing_drops_a_pending_restore() {
+        let link = Box::new(sim::Simulator::new(5000.0));
+        let m = Machine::connect_with(link, "sim", Some(stale_journal())).unwrap();
+        wait(&m, |s| s.restore.is_some() && s.state == "Idle");
+        m.request(Command::Line("$H".into())).unwrap();
+        wait(&m, |s| s.restore.is_none() && s.message.starts_with("Homed."));
+        assert!(m.request(Command::Restore).is_err());
+    }
+
+    #[test]
+    fn refused_homing_keeps_a_pending_restore() {
+        let link = Box::new(NoHoming(sim::Simulator::new(5000.0), VecDeque::new()));
+        let m = Machine::connect_with(link, "sim", Some(stale_journal())).unwrap();
+        wait(&m, |s| s.restore.is_some() && s.state == "Idle");
+        m.request(Command::Line("$H".into())).unwrap();
+        wait(&m, |s| s.message == "GRBL error 5");
+        assert!(m.status.lock().unwrap().restore.is_some());
     }
 
     #[test]

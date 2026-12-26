@@ -126,6 +126,7 @@ again. Run, Probe and Go to XY zero wait until you Restore or Discard.
 Restoring is only right if the head has not moved meanwhile. Motors without holding
 current can be pushed, and Z can sag, so probe Z again. If contact was lost while moving,
 or after a hard-limit alarm, the saved figure is approximate: check it or set zero afresh.
+Homing (`$H`) while the offer is showing drops it, as it renumbers the machine's position.
 
 ## Safety
 
