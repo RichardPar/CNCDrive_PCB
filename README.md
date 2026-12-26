@@ -1,6 +1,44 @@
-# <img src="web/icon.svg" width="32" alt=""> CNCDrive
+<p align="center">
+  <img src="web/icon.svg" width="120" alt="CNCDrive logo">
+</p>
 
-PCB isolation milling for Genmitsu (GRBL 1.1) CNC machines, driven from a web page.
+<h1 align="center">CNCDrive</h1>
+
+<p align="center">
+  Mill printed circuit boards on a small GRBL machine, from a web page.<br>
+  <strong>Not for commercial use</strong> – see <a href="#licence">Licence</a>.
+</p>
+
+![The Machine tab while a job runs, with the board view and webcam](docs/screenshots/machine.png)
+
+<sub>Screenshots use the built-in simulator and the KiCad <code>pic_programmer</code> demo
+board. The webcam picture is a drawing.</sub>
+
+## Features
+
+- Loads Gerber copper and outline layers and Excellon drill files.
+- Isolation, copper clearing, drilling and cutout toolpaths for V bits, drills and end mills,
+  cutting in depth steps.
+- Generates a board edge with holding tabs when there is no outline layer.
+- Probes the work area and corrects the cuts for an uneven surface.
+- Double-sided boards with pin holes for flipping.
+- Jog, zero, spindle control and job running over USB serial, with a simulator to try it out.
+- Reconnects after a lost link and offers to restore work zero.
+- Saved settings, profiles and a list of your tools.
+- Runs on a PC or a Raspberry Pi next to the machine, with optional webcam view.
+
+Built for Genmitsu machines. Other GRBL 1.1 machines, such as FoxAlien, use the same
+protocol and should work, but have not been tried. The Makera Carvera is not supported; see
+[what it would take](docs/carvera.md).
+
+## Screenshots
+
+| | |
+| --- | --- |
+| ![Board tab: blank on the CNC table](docs/screenshots/board.png) **Board** – the blank and design on the table | ![Toolpaths on the board](docs/screenshots/paths.png) **Paths** – generated toolpaths |
+| ![Tool list](docs/screenshots/tools.png) **Tools** – your bits and job settings | ![Probed surface in 3D](docs/screenshots/surface.png) **Probe** – the measured surface |
+
+## Getting started
 
 ```sh
 cargo run --release          # then open http://127.0.0.1:8087/
@@ -156,10 +194,14 @@ Homing (`$H`) while the offer is showing drops it, as it renumbers the machine's
 | `src/project.rs` | settings, placement, auto-cutout |
 | `src/cam.rs` | isolation, clearing, drilling, cutout |
 | `src/gcode.rs`, `src/heightmap.rs` | G-code and surface compensation |
-| `src/machine/` | GRBL controller, simulator, USB serial |
+| `src/machine/` | GRBL controller, simulator, USB serial, saved position |
+| `src/store.rs`, `src/camera.rs` | settings and tools, webcam |
+| `deploy/` | Raspberry Pi build, card and update scripts |
 | `src/server.rs`, `web/` | HTTP API and the page |
 
 `cargo test` runs the tests.
+
+The **About** link in the top bar shows the version, licence and credits.
 
 ## Licence
 
