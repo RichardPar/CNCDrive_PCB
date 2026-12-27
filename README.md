@@ -160,6 +160,8 @@ it, or your key.
 The machine controls stay in the right-hand column on every tab: connect, jog, zero, probe Z,
 spindle. The webcam picture sits below them.
 
+![Milling a board: isolation running over the probed heightmap, with the machine controls and webcam on the right](docs/screenshots/milling.png)
+
 **Depth steps** on the Tools tab makes the V bit reach its depth in several shallower cuts
 (two by default), going round each outline again without lifting.
 
