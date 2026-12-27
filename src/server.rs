@@ -1,5 +1,6 @@
 //! HTTP API and the embedded web page.
 
+use crate::archive;
 use crate::cam::{self, Job};
 use crate::camera::Camera;
 use crate::gcode;
@@ -10,6 +11,7 @@ use crate::project::{self, DesignFile, Role, Settings, Side};
 use crate::store::{Store, Tool};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
@@ -145,6 +147,14 @@ impl Data {
             self.simulated_map = status.port == SIMULATOR;
             self.heightmap = Some(map);
         }
+    }
+
+    /// Newly loaded files are placed by work zero; the offsets can then be changed.
+    fn place_near_zero(&mut self) {
+        let Some([x, y]) = project::offsets_near_zero(&self.files(), &self.settings) else { return };
+        let s = &mut self.settings;
+        (s.center, s.offset_x, s.offset_y) = (false, x, y);
+        self.store.remember(&self.settings);
     }
 
     /// Show the bottom side when a design has one, otherwise the top.
@@ -290,6 +300,7 @@ pub fn router(access: Access, sim_speed: f64, data_dir: Option<PathBuf>) -> (Rou
         .route("/api/profiles", post(profile_action))
         .route("/api/tools", put(set_tools))
         .route("/api/files", post(add_file))
+        .route("/api/archive", post(add_archive))
         .route("/api/files/{id}", put(set_role).delete(remove_file))
         .route("/api/preview", get(preview))
         .route("/api/toolpaths", get(current_toolpaths).post(toolpaths))
@@ -448,9 +459,34 @@ async fn add_file(State(app): State<App>, Json(f): Json<NewFile>) -> Api<Json<Va
     let role = file.role;
     d.files.push((id, file));
     d.choose_side(role);
+    d.place_near_zero();
     d.runs.clear();
     d.changed();
     Ok(Json(json!({ "id": id })))
+}
+
+/// A zip of plot files. One with copper in it is a whole board, so it takes
+/// the place of whatever was loaded.
+async fn add_archive(State(app): State<App>, body: Bytes) -> Api<Json<Value>> {
+    let archive = tokio::task::spawn_blocking(move || archive::load_zip(&body))
+        .await
+        .map_err(|_| "the zip could not be read")??;
+    let mut d = app.lock();
+    let loaded = archive.files.len();
+    if archive.files.iter().any(|f| matches!(f.role, Role::TopCopper | Role::BottomCopper)) {
+        d.files.clear();
+    }
+    for file in archive.files {
+        d.files.retain(|x| x.1.name != file.name);
+        d.next_id += 1;
+        let (id, role) = (d.next_id, file.role);
+        d.files.push((id, file));
+        d.choose_side(role);
+    }
+    d.place_near_zero();
+    d.runs.clear();
+    d.changed();
+    Ok(Json(json!({ "loaded": loaded, "skipped": archive.skipped, "problems": archive.problems })))
 }
 
 #[derive(Deserialize)]
@@ -617,7 +653,11 @@ enum Action {
     Jog { x: f64, y: f64, z: f64, feed: f64 },
     JogCancel,
     ZeroXy,
-    ZeroZ,
+    /// `compensate`: the heightmap will be applied to what is cut next.
+    ZeroZ {
+        #[serde(default)]
+        compensate: bool,
+    },
     GotoZero,
     RestoreZero,
     DiscardZero,
@@ -636,7 +676,12 @@ enum Action {
 }
 
 fn probe_params(s: &Settings) -> ProbeParams {
-    ProbeParams { feed: s.probe_feed, depth: s.probe_depth, clearance: s.probe_clearance }
+    ProbeParams {
+        feed: s.probe_feed,
+        depth: s.probe_depth,
+        clearance: s.probe_clearance,
+        lift: s.probe_lift,
+    }
 }
 
 async fn camera_info() -> Json<Value> {
@@ -742,7 +787,26 @@ async fn machine_action(State(app): State<App>, Json(a): Json<Action>) -> Api<Js
         }
         Action::JogCancel => Command::Realtime(0x85),
         Action::ZeroXy => line("G10 L20 P1 X0 Y0".into()),
-        Action::ZeroZ => line("G10 L20 P1 Z0".into()),
+        Action::ZeroZ { compensate } => {
+            let z = match d.heightmap.as_ref().filter(|_| compensate) {
+                // Heights are relative to the first probe point, which may not
+                // be where the head is now.
+                Some(map) => {
+                    let m = d.machine.as_ref().ok_or("connect to a machine first")?;
+                    let status = m.status.lock().unwrap();
+                    let at = [status.wpos[0], status.wpos[1]];
+                    if !status.position_known || status.state != "Idle" {
+                        return Err("wait until the machine is idle".into());
+                    }
+                    if !map.covers(at, s.probe_spacing / 2.0) {
+                        return Err("move over the probed area first, or clear the heightmap".into());
+                    }
+                    map.at(at)
+                }
+                None => 0.0,
+            };
+            line(format!("G10 L20 P1 Z{z:.4}"))
+        }
         // Z is left where it is: the operator judges the clearance.
         Action::GotoZero => {
             // Zero is not where the user thinks until this is settled.

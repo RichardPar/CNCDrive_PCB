@@ -43,6 +43,8 @@ pub struct Settings {
     pub pcb_width: f64,
     pub pcb_height: f64,
     pub copper_um: f64,
+    /// Nominal thickness of the blank, copper included, as it is sold. The
+    /// name is from older saved settings.
     pub substrate_mm: f64,
     pub double_sided: bool,
     /// Drill holes for locating pins, so that a double-sided board can be flipped.
@@ -64,6 +66,11 @@ pub struct Settings {
     /// Depth cut beyond the copper thickness.
     pub extra_depth: f64,
     pub passes: u32,
+    /// How many depths the V bit takes to reach full depth.
+    pub iso_steps: u32,
+    /// Copper left between the groove and the design's edge, to absorb a cut
+    /// that comes out wider than calculated.
+    pub iso_clearance: f64,
     /// Overlap between passes, percent of cut width.
     pub overlap: f64,
     pub iso_feed: f64,
@@ -115,6 +122,8 @@ pub struct Settings {
     pub probe_feed: f64,
     pub probe_depth: f64,
     pub probe_clearance: f64,
+    /// Rise between grid points; smaller is faster.
+    pub probe_lift: f64,
 }
 
 impl Default for Settings {
@@ -139,6 +148,8 @@ impl Default for Settings {
             vbit_tip: 0.1,
             extra_depth: 0.03,
             passes: 2,
+            iso_clearance: 0.05,
+            iso_steps: 2,
             overlap: 30.0,
             iso_feed: 200.0,
             iso_plunge: 60.0,
@@ -178,6 +189,7 @@ impl Default for Settings {
             probe_feed: 25.0,
             probe_depth: 2.0,
             probe_clearance: 1.5,
+            probe_lift: 1.0,
         }
     }
 }
@@ -187,7 +199,7 @@ impl Settings {
         self.copper_um / 1000.0
     }
     pub fn board_thickness(&self) -> f64 {
-        self.substrate_mm + self.copper_mm() * if self.double_sided { 2.0 } else { 1.0 }
+        self.substrate_mm
     }
     pub fn iso_depth(&self) -> f64 {
         self.copper_mm() + self.extra_depth
@@ -202,11 +214,13 @@ impl Settings {
             ("PCB width", self.pcb_width, 5.0, 1000.0),
             ("PCB height", self.pcb_height, 5.0, 1000.0),
             ("copper thickness", self.copper_um, 5.0, 300.0),
-            ("substrate thickness", self.substrate_mm, 0.1, 10.0),
+            ("board thickness", self.substrate_mm, 0.1, 10.0),
             ("pin hole diameter", self.align_dia, 0.5, 6.0),
             ("pin hole distance", self.align_offset, 1.0, 50.0),
             ("pin hole depth", self.align_depth, 0.5, 15.0),
             ("offset X", self.offset_x, -1000.0, 1000.0),
+            ("gap beside copper", self.iso_clearance, 0.0, 1.0),
+            ("V bit depth steps", self.iso_steps as f64, 1.0, 10.0),
             ("offset Y", self.offset_y, -1000.0, 1000.0),
             ("V bit angle", self.vbit_angle, 5.0, 150.0),
             ("V bit tip", self.vbit_tip, 0.0, 3.0),
@@ -240,6 +254,7 @@ impl Settings {
             ("probe feed", self.probe_feed, 1.0, 200.0),
             ("probe depth", self.probe_depth, 0.2, 10.0),
             ("probe clearance", self.probe_clearance, 0.2, 15.0),
+            ("probe lift", self.probe_lift, 0.2, 5.0),
         ];
         for &(name, v, lo, hi) in ranges {
             if !v.is_finite() || v < lo || v > hi {
@@ -389,7 +404,7 @@ impl Placed {
             area.add([p[0] - r, p[1] - r]);
             area.add([p[0] + r, p[1] + r]);
         };
-        let groove = s.cut_width() * s.passes as f64;
+        let groove = s.iso_clearance + s.cut_width() * s.passes as f64;
         geom::shapes_points(&self.copper).for_each(|p| add(p, groove));
         for h in &self.holes {
             std::iter::once(h.at).chain(h.to).for_each(|p| add(p, h.dia / 2.0));
@@ -525,12 +540,39 @@ pub fn place(files: &[DesignFile], s: &Settings) -> Placed {
     placed
 }
 
+/// Offsets that put a newly loaded design by work zero rather than in the
+/// middle of the blank, leaving 2 mm of blank outside the cutout. A design that
+/// only just fits stays centred along the tight axis. One that does not fit at
+/// all gets the usual margin, ready for the blank size to be corrected.
+pub fn offsets_near_zero(files: &[DesignFile], s: &Settings) -> Option<Pt> {
+    let centred = place(files, &Settings { center: true, ..s.clone() }).bounds?;
+    let near = |margin: [f64; 2]| {
+        [0, 1].map(|i| if centred.min[i] < -1e-6 { margin[i] } else { margin[i].min(centred.min[i]).max(0.0) })
+    };
+    let edge = 2.0 + if s.cutout { s.mill_tool } else { 0.0 };
+    if !(s.double_sided && s.align_holes) {
+        return Some(near([edge, edge]));
+    }
+    // Pin holes go below the board if they can, otherwise at both sides.
+    let room = (pin_gap(s) + s.align_dia / 2.0).max(edge);
+    let fits = |at: Pt| {
+        let trial = Settings { center: false, offset_x: at[0], offset_y: at[1], ..s.clone() };
+        !place(files, &trial).align.is_empty()
+    };
+    [near([edge, room]), near([room, edge])].into_iter().find(|&at| fits(at)).or(Some(near([edge, edge])))
+}
+
+/// From the board edge to a pin hole's centre, clear of the cutout's groove.
+fn pin_gap(s: &Settings) -> f64 {
+    let r = s.align_dia / 2.0;
+    s.align_offset.max(r + if s.cutout { s.mill_tool + 0.5 } else { 0.5 })
+}
+
 /// Two pin holes clear of the board: above and below on the flip axis if there
 /// is room, otherwise one each side, mirrored about it.
 fn pin_holes(b: Bounds, s: &Settings) -> Option<[Pt; 2]> {
     let r = s.align_dia / 2.0;
-    // Stay clear of the groove the cutout leaves round the board.
-    let gap = s.align_offset.max(r + if s.cutout { s.mill_tool + 0.5 } else { 0.5 });
+    let gap = pin_gap(s);
     let axis = s.pcb_width / 2.0;
     let fits = |p: Pt| {
         p[0] - r >= 0.0 && p[1] - r >= 0.0 && p[0] + r <= s.pcb_width && p[1] + r <= s.pcb_height
@@ -604,7 +646,7 @@ mod tests {
         let s = Settings::default();
         assert!((s.iso_depth() - 0.065).abs() < 1e-9);
         assert!((s.cut_width() - (0.1 + 0.13 * 15f64.to_radians().tan())).abs() < 1e-9);
-        assert!((s.board_thickness() - 1.635).abs() < 1e-9);
+        assert!((s.board_thickness() - 1.6).abs() < 1e-9);
         assert!(s.validate().is_ok());
     }
 
@@ -704,6 +746,31 @@ mod tests {
         let crowded = Settings { pcb_width: 32.0, pcb_height: 12.0, double_sided: true, ..Settings::default() };
         let p = place(&files, &crowded);
         assert!(p.align.is_empty() && p.warnings.iter().any(|w| w.contains("pin holes")));
+    }
+
+    #[test]
+    fn a_loaded_design_goes_near_work_zero() {
+        let drill = DesignFile::load("a.drl", "M48\nMETRIC\nT1C1.0\n%\nT1\nX0.0Y0.0\nX30.0Y10.0\nM30\n").unwrap();
+        let files = [drill];
+        let near = |s: &Settings| {
+            let at = offsets_near_zero(&files, s).unwrap();
+            let moved = Settings { center: false, offset_x: at[0], offset_y: at[1], ..s.clone() };
+            (at, place(&files, &moved))
+        };
+        assert_eq!(near(&Settings::default()).0, [3.0, 3.0]);
+        // Too wide for the margin: centred across, still near zero the other way.
+        let tight = Settings { pcb_width: 34.0, ..Settings::default() };
+        let (at, placed) = near(&tight);
+        assert!(at[0] < 3.0 && at[1] == 3.0 && placed.warnings.is_empty(), "{at:?}");
+        // Bigger than the blank: the margin still holds once the size is corrected.
+        assert_eq!(near(&Settings { pcb_width: 20.0, ..Settings::default() }).0, [3.0, 3.0]);
+        // Double-sided boards need room for the pins, on either side.
+        for side in [Side::Top, Side::Bottom] {
+            let s = Settings { double_sided: true, side, ..Settings::default() };
+            let (at, placed) = near(&s);
+            assert_eq!(at, [3.0, 6.0]);
+            assert_eq!(placed.align.len(), 2);
+        }
     }
 
     #[test]

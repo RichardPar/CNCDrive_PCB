@@ -6,6 +6,7 @@ use crate::excellon::Hole;
 use crate::geom::{self, dist, Bounds, Contour, Pt, Shapes};
 use crate::project::{Placed, Settings};
 use serde::Serialize;
+use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::TAU;
 
 pub type P3 = [f64; 3];
@@ -83,6 +84,10 @@ pub fn generate(placed: &Placed, s: &Settings) -> Job {
     }
     for o in &mut job.operations {
         order(o);
+        // Only now: putting paths in order would mix the depths up.
+        if o.id == "isolation" {
+            o.paths.iter_mut().for_each(|p| *p = in_steps(p, s.iso_steps));
+        }
         estimate(o, s);
     }
     job
@@ -128,12 +133,20 @@ fn isolation(placed: &Placed, s: &Settings, job: &mut Job) {
     );
     o.spindle = s.iso_spindle;
     for pass in 0..s.passes {
-        let d = w / 2.0 + pass as f64 * w * (1.0 - s.overlap / 100.0);
+        let d = w / 2.0 + s.iso_clearance + pass as f64 * w * (1.0 - s.overlap / 100.0);
         for c in geom::offset(&placed.copper, d).iter().flatten() {
             if c.len() >= 3 {
                 o.paths.push(loop_path(c, z));
             }
         }
+    }
+    let (between, narrowed) = dividers(&placed.copper, s);
+    o.paths.extend(between.iter().map(|path| path.iter().map(|p| [p[0], p[1], z]).collect()));
+    if narrowed > 0 {
+        job.warnings.push(format!(
+            "{narrowed} place(s) are too close together for the full {:.3} mm gap beside the copper; it is narrower there.",
+            s.iso_clearance
+        ));
     }
     job.problems = find_tight_gaps(&placed.copper, w / 2.0);
     if !job.problems.is_empty() {
@@ -151,6 +164,131 @@ fn isolation(placed: &Placed, s: &Settings, job: &mut Job) {
         ));
     }
     job.operations.push(o);
+}
+
+/// Cuts for the places where two tracks are too close to give each its own gap.
+///
+/// The outlines drawn that far out merge there and vanish, which would leave the
+/// tracks joined. Each such place gets a cut down the middle of the space, so
+/// only there is the gap smaller. Returns the cuts and the number of places.
+fn dividers(copper: &Shapes, s: &Settings) -> (Vec<Vec<Pt>>, usize) {
+    let w = s.cut_width();
+    let reach = w / 2.0 + s.iso_clearance;
+    let mut paths = Vec::new();
+    if s.iso_clearance <= 0.0 {
+        return (paths, 0);
+    }
+    let edges = EdgeGrid::new(copper, 2.0 * reach);
+    // The narrowest space between each pair of islands that are close.
+    let mut gaps: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+    for (i, shape) in copper.iter().enumerate() {
+        for &p in shape.iter().flatten() {
+            for &(j, a, b) in edges.near(p) {
+                if i != j {
+                    let d = to_segment(p, a, b);
+                    if d < 2.0 * reach {
+                        let gap = gaps.entry((i.min(j), i.max(j))).or_insert(d);
+                        *gap = gap.min(d);
+                    }
+                }
+            }
+        }
+    }
+    let size = |i: usize| copper[i].iter().map(Vec::len).sum::<usize>();
+    // Narrower than the cut is a short, reported as a problem instead.
+    gaps.retain(|_, gap| *gap >= w);
+    for (&(a, b), &gap) in &gaps {
+        // Outline whichever is simpler, and keep what passes by the other.
+        let (i, j) = if size(a) <= size(b) { (a, b) } else { (b, a) };
+        let wanted = |p: Pt| {
+            let mut beside = false;
+            for &(k, a, b) in edges.near(p) {
+                let d = to_segment(p, a, b);
+                // Never closer to any copper than the groove allows.
+                if d < w / 2.0 - 2.0 * geom::CHORD_TOL {
+                    return false;
+                }
+                beside |= k == j && d < reach;
+            }
+            beside
+        };
+        for c in geom::offset(&vec![copper[i].clone()], gap / 2.0).iter().flatten() {
+            paths.extend(runs_where(c, wanted));
+        }
+    }
+    (paths, gaps.len())
+}
+
+/// An island number and one straight piece of its outline.
+type Edge = (usize, Pt, Pt);
+
+/// The edges of some copper, filed by place so that only nearby ones are searched.
+struct EdgeGrid {
+    cell: f64,
+    cells: HashMap<(i64, i64), Vec<Edge>>,
+}
+
+impl EdgeGrid {
+    /// `slack` is how far from an edge it must still be found.
+    fn new(copper: &Shapes, slack: f64) -> Self {
+        let cell = slack.max(0.5);
+        let mut cells: HashMap<(i64, i64), Vec<Edge>> = HashMap::new();
+        for (i, shape) in copper.iter().enumerate() {
+            for c in shape {
+                for k in 0..c.len() {
+                    let (a, b) = (c[k], c[(k + 1) % c.len()]);
+                    // Long edges go in piece by piece, to avoid filling their whole box.
+                    let pieces = (dist(a, b) / cell).ceil().max(1.0) as usize;
+                    let at = |n: usize| {
+                        let t = n as f64 / pieces as f64;
+                        [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+                    };
+                    for n in 0..pieces {
+                        let (p, q) = (at(n), at(n + 1));
+                        let index = |v: f64| (v / cell).floor() as i64;
+                        for x in index(p[0].min(q[0]) - slack)..=index(p[0].max(q[0]) + slack) {
+                            for y in index(p[1].min(q[1]) - slack)..=index(p[1].max(q[1]) + slack) {
+                                cells.entry((x, y)).or_default().push((i, p, q));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        EdgeGrid { cell, cells }
+    }
+
+    fn near(&self, p: Pt) -> &[Edge] {
+        let key = ((p[0] / self.cell).floor() as i64, (p[1] / self.cell).floor() as i64);
+        self.cells.get(&key).map_or(&[], Vec::as_slice)
+    }
+}
+
+fn to_segment(p: Pt, a: Pt, b: Pt) -> f64 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy).max(1e-12)).clamp(0.0, 1.0);
+    dist(p, [a[0] + t * dx, a[1] + t * dy])
+}
+
+/// The stretches of a closed contour whose points are `wanted`.
+fn runs_where(c: &[Pt], wanted: impl Fn(Pt) -> bool) -> Vec<Vec<Pt>> {
+    let mut runs: Vec<Vec<Pt>> = vec![Vec::new()];
+    for i in 0..c.len() {
+        let (a, b) = (c[i], c[(i + 1) % c.len()]);
+        // Long edges are walked in small steps, to find where the run ends.
+        let steps = (dist(a, b) / 0.05).ceil().max(1.0) as usize;
+        for k in 0..steps {
+            let t = k as f64 / steps as f64;
+            let p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+            if wanted(p) {
+                runs.last_mut().unwrap().push(p);
+            } else if !runs.last().unwrap().is_empty() {
+                runs.push(Vec::new());
+            }
+        }
+    }
+    runs.retain(|r| r.len() >= 2);
+    runs
 }
 
 /// Find places where two separate copper islands are closer than `2 * r`.
@@ -220,7 +358,7 @@ fn clearing(placed: &Placed, s: &Settings, job: &mut Job) {
     let Some(b) = placed.bounds else { return };
     let r = s.clear_tool / 2.0;
     // Keep the tool clear of the copper, overlapping the isolation groove.
-    let keep = geom::offset(&placed.copper, (s.cut_width() * 0.6).max(0.05));
+    let keep = geom::offset(&placed.copper, (s.cut_width() * 0.6).max(0.05) + s.iso_clearance);
     let keep: Vec<Contour> = keep.into_iter().flatten().collect();
     let free = geom::difference(&board_area(placed, b), &keep);
     let mut o = op(
@@ -249,6 +387,24 @@ fn clearing(placed: &Placed, s: &Settings, job: &mut Job) {
     if !o.paths.is_empty() {
         job.operations.push(o);
     }
+}
+
+/// Cut a path in `steps` equal depths without lifting, going down at the end of
+/// each. An open path is run back the other way, so the bit never drags across.
+fn in_steps(path: &[P3], steps: u32) -> Vec<P3> {
+    let Some(&[.., depth]) = path.first() else { return Vec::new() };
+    let closed = path.first() == path.last();
+    levels(-depth, -depth / steps.max(1) as f64 * (1.0 + 1e-9))
+        .into_iter()
+        .enumerate()
+        .flat_map(|(n, z)| {
+            let mut round: Vec<P3> = path.iter().map(|p| [p[0], p[1], z]).collect();
+            if !closed && n % 2 == 1 {
+                round.reverse();
+            }
+            round
+        })
+        .collect()
 }
 
 /// Depths of successive passes down to `total`.
@@ -618,8 +774,10 @@ fn order(o: &mut Operation) {
     while !paths.is_empty() {
         let mut best = (0, 0, f64::MAX);
         for (i, p) in paths.iter().enumerate() {
-            // Every isolation path is a closed loop: it may start anywhere.
-            for (k, q) in p[..p.len() - 1].iter().enumerate() {
+            // A closed loop may start anywhere; an open cut only at its ends.
+            let starts: Vec<usize> = if p.first() == p.last() { (0..p.len() - 1).collect() } else { vec![0, p.len() - 1] };
+            for k in starts {
+                let q = p[k];
                 let d = (q[0] - here[0]).powi(2) + (q[1] - here[1]).powi(2);
                 if d < best.2 {
                     best = (i, k, d);
@@ -627,10 +785,15 @@ fn order(o: &mut Operation) {
             }
         }
         let mut p = paths.swap_remove(best.0);
-        p.pop();
-        p.rotate_left(best.1);
-        p.push(p[0]);
-        here = [p[0][0], p[0][1]];
+        if p.first() == p.last() {
+            p.pop();
+            p.rotate_left(best.1);
+            p.push(p[0]);
+        } else if best.1 > 0 {
+            p.reverse();
+        }
+        // Where the tool is left: the far end of an open cut.
+        here = [p[p.len() - 1][0], p[p.len() - 1][1]];
         o.paths.push(p);
     }
 }
@@ -685,13 +848,49 @@ mod tests {
         // Two passes by default: a second outline further out.
         let two = Settings { cutout: false, ..Settings::default() };
         assert_eq!(generate(&placed(&[square(10.0, 10.0, 5.0)]), &two).operations[0].paths.len(), 2);
-        let s = Settings { passes: 1, ..two };
+        let s = Settings { passes: 1, iso_steps: 1, ..two };
         let job = generate(&placed(&[square(10.0, 10.0, 5.0)]), &s);
         let p = &job.operations[0].paths[0];
         let min_x = p.iter().map(|p| p[0]).fold(f64::MAX, f64::min);
-        assert!((min_x - (10.0 - s.cut_width() / 2.0)).abs() < 0.01);
+        // The groove's inner edge stays the set gap away from the copper.
+        assert!((min_x - (10.0 - s.cut_width() / 2.0 - s.iso_clearance)).abs() < 0.01);
         assert!(p.iter().all(|p| (p[2] + s.iso_depth()).abs() < 1e-9));
         assert!(job.problems.is_empty());
+    }
+
+    #[test]
+    fn the_gap_beside_copper_shrinks_rather_than_join_tracks() {
+        let s = Settings { cutout: false, passes: 1, iso_steps: 1, ..Settings::default() };
+        // Room for the cut and a little, but not for the gap on both sides.
+        let gap = s.cut_width() + 0.04;
+        let job = generate(&placed(&[square(10.0, 10.0, 5.0), square(15.0 + gap, 10.0, 5.0)]), &s);
+        let paths = &job.operations[0].paths;
+        let x = |p: &P3| p[0];
+        // A cut runs down the middle of the space between the pads.
+        let middle = 15.0 + gap / 2.0;
+        assert!(paths.iter().any(|path| {
+            path.iter().all(|p| (x(p) - middle).abs() < 0.02) && path.len() > 50
+        }));
+        // Elsewhere the full gap is kept.
+        let left = paths.iter().flatten().map(x).fold(f64::MAX, f64::min);
+        assert!((left - (10.0 - s.cut_width() / 2.0 - s.iso_clearance)).abs() < 0.01);
+        assert!(job.problems.is_empty() && job.warnings.iter().any(|w| w.contains("too close")));
+    }
+
+    #[test]
+    fn the_v_bit_goes_down_in_steps() {
+        let s = Settings { cutout: false, passes: 1, iso_steps: 3, ..Settings::default() };
+        let job = generate(&placed(&[square(10.0, 10.0, 5.0)]), &s);
+        let path = &job.operations[0].paths[0];
+        let mut depths: Vec<f64> = path.iter().map(|p| p[2]).collect();
+        depths.dedup();
+        assert_eq!(depths.len(), 3);
+        for (n, z) in depths.iter().enumerate() {
+            assert!((z + s.iso_depth() * (n + 1) as f64 / 3.0).abs() < 1e-9);
+        }
+        // Open paths come back the other way instead of jumping to the start.
+        let open = in_steps(&[[0.0, 0.0, -0.1], [1.0, 0.0, -0.1]], 2);
+        assert_eq!(open.iter().map(|p| p[0]).collect::<Vec<_>>(), [0.0, 1.0, 1.0, 0.0]);
     }
 
     #[test]

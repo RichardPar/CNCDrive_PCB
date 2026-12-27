@@ -1,3 +1,4 @@
+pub mod archive;
 pub mod cam;
 pub mod camera;
 pub mod excellon;

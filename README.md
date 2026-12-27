@@ -9,7 +9,7 @@
   <strong>Not for commercial use</strong> – see <a href="#licence">Licence</a>.
 </p>
 
-![The Machine tab while a job runs, with the board view and webcam](docs/screenshots/machine.png)
+![A job running, with the board view and webcam](docs/screenshots/machine.png)
 
 <sub>Screenshots use the built-in simulator and the KiCad <code>pic_programmer</code> demo
 board. The webcam picture is a drawing.</sub>
@@ -31,7 +31,10 @@ down the dog work.
 
 ## Features
 
-- Loads Gerber copper and outline layers and Excellon drill files.
+- Probes quickly, lifting only **Lift between points** (1 mm) above the last contact.
+  Raise it for a badly warped board.
+- Loads Gerber copper and outline layers and Excellon drill files, singly or as one `.zip`
+  of your KiCad plot folder.
 - Isolation, copper clearing, drilling and cutout toolpaths for V bits, drills and end mills,
   cutting in depth steps.
 - Generates a board edge with holding tabs when there is no outline layer.
@@ -142,12 +145,28 @@ it, or your key.
 
 ## Workflow
 
-1. **Board** – blank size, copper weight, FR4 thickness, side, rotation, position.
-2. **Files** – drop in Gerber copper and outline layers and Excellon drill files.
+1. **Board** – blank size, copper thickness, board thickness, side, rotation, position.
+2. **Files** – drop in Gerber copper and outline layers and Excellon drill files, or
+   a single `.zip` holding them. From a zip only copper, outline and drill files are taken,
+   and one with copper in it replaces the files already loaded.
+   Loading files moves the design to the corner by work zero; change the offsets, or tick
+   **Centre on blank**, on the Board tab to put it elsewhere.
 3. **Tools** – keep a list of your bits, pick from it for each job; cutout, optional copper clearing.
 4. **Paths** – generate, inspect, download G-code (one file per tool).
 5. **Probe** – measure the surface over the area being cut; the heightmap is applied to the G-code.
-6. **Machine** – jog, zero, probe Z, run each operation.
+
+6. **Milling** – run each operation in turn, and see which are done.
+
+The machine controls stay in the right-hand column on every tab: connect, jog, zero, probe Z,
+spindle. The webcam picture sits below them.
+
+**Depth steps** on the Tools tab makes the V bit reach its depth in several shallower cuts
+(two by default), going round each outline again without lifting.
+
+**If tracks or pads come out too thin, the bit is cutting too deep.** A V bit cuts wider the
+deeper it goes. Probe the board and leave **Apply heightmap** ticked, check Z zero, and if need
+be reduce **Depth past copper** on the Tools tab. **Gap left beside copper** there adds a safety
+margin, which is narrowed only in the places where tracks are too close to allow it.
 
 Work zero (X0 Y0) is the lower-left corner of the blank. For the bottom side, turn the
 board over left-to-right.
@@ -210,8 +229,8 @@ control is locked while a job runs: use STOP.
 
 ## Webcam
 
-If the computer running CNCDrive has a USB (UVC) webcam, its picture appears in the corner
-of the board view; click it to enlarge, or use the **Camera** button to hide it. The camera
+If the computer running CNCDrive has a USB (UVC) webcam, its picture appears under the machine
+controls; click it to enlarge, or use the **Camera** button to hide it. The camera
 only runs while a page is showing it. Raspberry Pi ribbon-cable cameras are not supported.
 
 ## Alarms

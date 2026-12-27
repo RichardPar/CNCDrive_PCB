@@ -11,6 +11,7 @@ let preview = null;    // /api/preview
 let job = null;        // /api/toolpaths
 let machine = null;    // /api/machine status
 let reconnecting = null; // set while a lost link is being reopened
+let wasLinked = null;
 let tab = 'board';
 let view = '2d';
 let jogStep = Number(localStorage.getItem('cncdrive.jogStep')) || 1;
@@ -84,11 +85,25 @@ const saveSettings = guard(async (patch) => {
   }
 });
 
+/** Send a zip as it is; the server unpacks it. */
+async function loadZip(file) {
+  const res = await fetch('/api/archive', { method: 'POST', body: file });
+  const text = await res.text();
+  let data = {};
+  try { data = JSON.parse(text); } catch { data = { error: text }; }
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
 const loadFiles = guard(async (list) => {
   const errors = [];
-  for (const f of list) {
-    try { await api('files', 'POST', { name: f.name, content: await f.text() }); }
-    catch (e) { errors.push(e.message); }
+  // Zips first: one holding a board replaces the files already loaded.
+  const zips = (f) => /\.zip$/i.test(f.name);
+  for (const f of [...list].sort((a, b) => zips(b) - zips(a))) {
+    try {
+      if (zips(f)) errors.push(...(await loadZip(f)).problems);
+      else await api('files', 'POST', { name: f.name, content: await f.text() });
+    } catch (e) { errors.push(`${f.name}: ${e.message}`.replace(`${f.name}: ${f.name}: `, `${f.name}: `)); }
   }
   await refresh();
   fit();
@@ -108,7 +123,7 @@ const generate = guard(async () => {
 async function scanPorts() {
   ports = await api('ports');
   if (port !== 'simulator' && !ports.some((p) => p.path === port)) port = 'simulator';
-  render();
+  renderMachine();
 }
 
 const act = guard(async (action) => {
@@ -335,10 +350,10 @@ const PANELS = {
         }),
       number('Width (X) mm', 'pcb_width', 1),
       number('Height (Y) mm', 'pcb_height', 1),
-      select('Copper', s.copper_um,
+      select('Copper thickness', s.copper_um,
         state.options.copper.map(([oz, um]) => [um, `${oz} oz (${um} µm)`]),
         (v) => saveSettings({ copper_um: Number(v) })),
-      select('Substrate (FR4)', s.substrate_mm,
+      select('Board thickness', s.substrate_mm,
         state.options.substrates.map((t) => [t, `${t} mm`]),
         (v) => saveSettings({ substrate_mm: Number(v) })),
       setting('Double-sided', 'double_sided'),
@@ -349,7 +364,6 @@ const PANELS = {
         number('Depth into spoilboard mm', 'align_depth', 0.5),
         note('Drill the pin holes before anything else and push pins in, no higher than the board. After the first side, turn the board over left-to-right onto the same pins, keep XY zero, probe again, and select the other side.'),
       ],
-      h('p', { class: 'note stat' }, `Total thickness ${state.derived.board_thickness.toFixed(3)} mm`),
 
       h('h2', {}, 'Placement'),
       select('Side to mill', s.side, [['bottom', 'Bottom (mirrored)'], ['top', 'Top']], (v) => saveSettings({ side: v })),
@@ -377,7 +391,7 @@ const PANELS = {
     const roles = [['top_copper', 'Top copper'], ['bottom_copper', 'Bottom copper'], ['outline', 'Board outline'], ['ignore', 'Ignore']];
     return [
       h('h2', {}, 'Design files'),
-      h('div', { class: 'drop', onclick: () => input.click() }, 'Drop Gerber and Excellon drill files here, or click to choose'),
+      h('div', { class: 'drop', onclick: () => input.click() }, 'Drop a zip of your plot files, or Gerber and Excellon drill files, here, or click to choose'),
       input,
       h('div', { class: 'row' }),
       state.files.map((f) => h('div', { class: 'card' },
@@ -394,7 +408,7 @@ const PANELS = {
           })(),
           h('button', { onclick: guard(async () => { await api(`files/${f.id}`, 'DELETE'); await refresh(); }) }, 'Remove')),
         warnings(f.warnings))),
-      note('Load the copper layer(s), board outline (Edge.Cuts) and both drill files (plated and non-plated). Use the same plot origin for all of them.'),
+      note('A zip with copper in it replaces the files already loaded. Load the copper layer(s), board outline (Edge.Cuts) and both drill files (plated and non-plated). Use the same plot origin for all of them.'),
     ];
   },
 
@@ -405,6 +419,9 @@ const PANELS = {
       h('h2', {}, 'V bit (isolation)'),
       pickVbit(),
       number('Depth past copper mm', 'extra_depth', 0.01),
+      number('Gap left beside copper mm', 'iso_clearance', 0.01),
+      select('Depth steps', s.iso_steps, [1, 2, 3, 4, 5].map((n) => [n, `${n} × ${(state.derived.iso_depth / n).toFixed(3)} mm`]),
+        (v) => saveSettings({ iso_steps: Number(v) })),
       number('Passes', 'passes', 1),
       number('Pass overlap %', 'overlap', 5),
       h('p', { class: 'note stat' }, `Depth ${state.derived.iso_depth.toFixed(3)} mm → cut width ${state.derived.cut_width.toFixed(3)} mm`),
@@ -494,6 +511,8 @@ const PANELS = {
       number('Probe feed mm/min', 'probe_feed', 5),
       number('Max depth below zero mm', 'probe_depth', 0.1),
       number('Clearance mm', 'probe_clearance', 0.1),
+      number('Lift between points mm', 'probe_lift', 0.1),
+      note('A smaller lift probes faster. It must be more than the board rises from one point to the next.'),
       h('p', { class: 'note stat' }, grid
         ? `${(grid.dx * (grid.nx - 1)).toFixed(0)} × ${(grid.dy * (grid.ny - 1)).toFixed(0)} mm area · ${grid.nx} × ${grid.ny} = ${grid.nx * grid.ny} points`
         : 'Load the design files: only the area being cut is probed.'),
@@ -516,69 +535,79 @@ const PANELS = {
     ];
   },
 
-  machine() {
+  milling() {
     const connected = machine?.connected;
-    if (!connected) {
-      return [
-        h('h2', {}, 'Connection'),
-        select('Port', port,
-          [['simulator', 'Simulator'], ...ports.map((p) => [p.path, `${p.path} · ${p.description}`])],
-          (v) => { port = v; }),
-        h('div', { class: 'row' },
-          h('button', { class: 'primary', onclick: () => act({ action: 'connect', port }) }, 'Connect'),
-          h('button', { onclick: guard(scanPorts) }, 'Rescan USB')),
-        reconnecting && h('div', { class: 'warn' },
-          `Connection to ${reconnecting.port} lost. Trying again until it returns… ${reconnecting.error}`,
-          h('div', { class: 'row' }, h('button', { onclick: () => act({ action: 'disconnect' }) }, 'Stop trying'))),
-        note('The simulator behaves like a GRBL machine with a slightly warped board. A Genmitsu appears as a USB serial port.'),
-        machine?.message && h('div', { class: 'warn' }, machine.message),
-      ];
-    }
-    const busy = !!machine.task;
-    const idle = !busy && machine.state === 'Idle';
-    const jog = (label, x, y, z) => h('button', {
-      disabled: busy || machine.state === 'Alarm', onclick: () => act({ action: 'jog', x: x * jogStep, y: y * jogStep, z: z * jogStep, feed: jogFeed }),
-    }, label);
-    const gap = () => h('span');
-    const button = (label, action, enabled = idle) => h('button', { disabled: !enabled, onclick: () => act(action) }, label);
+    const idle = !!connected && machine.state === 'Idle' && !machine.task;
     return [
-      h('h2', {}, `Connected: ${machine.port}`),
-      h('button', { onclick: () => act({ action: 'disconnect' }) }, 'Disconnect'),
-      positionReadout(),
-      h('h2', {}, 'Jog'),
-      select('Step mm', jogStep, [0.025, 0.1, 1, 10, 50].map((v) => [v, v]), (v) => { jogStep = Number(v); localStorage.setItem('cncdrive.jogStep', v); }),
-      select('Feed mm/min', jogFeed, [50, 200, 500, 1000].map((v) => [v, v]), (v) => { jogFeed = Number(v); localStorage.setItem('cncdrive.jogFeed', v); }),
-      // Z steps above 10 mm are refused by the server.
-      h('div', { class: 'jog' },
-        gap(), jog('Y+', 0, 1, 0), gap(), gap(), jog('Z+', 0, 0, 1),
-        jog('X−', -1, 0, 0), h('button', { onclick: () => act({ action: 'jog_cancel' }) }, '■'), jog('X+', 1, 0, 0), gap(), gap(),
-        gap(), jog('Y−', 0, -1, 0), gap(), gap(), jog('Z−', 0, 0, -1)),
-      h('div', { class: 'row' },
-        button('Set XY zero', { action: 'zero_xy' }),
-        button('Set Z zero here', { action: 'zero_z' }),
-        button('Go to XY zero', { action: 'goto_zero' })),
-      h('div', { class: 'row' },
-        h('button', {
-          disabled: !idle,
-          onclick: () => confirm('Probe clip on the bit and the copper? Jog the bit 1–3 mm above the board first. Z lifts a little, then probes down until it touches.') && act({ action: 'touch_off' }),
-        }, 'Probe Z zero'),
-        button('Reset', { action: 'reset' }, true),
-        button('Unlock ($X)', { action: 'unlock' }, !busy),
-        button('Home ($H)', { action: 'home' }, !busy)),
-      state.heightmap && note('“Probe Z zero” returns to the heightmap’s first point, so the map stays valid after a tool change.'),
-
-      spindleControls(idle),
-
-      h('h2', {}, 'Run'),
-      state.heightmap ? check('Apply heightmap', compensate, (v) => { compensate = v; }) : note('No heightmap: the board is assumed flat.'),
-      !job && note('Generate toolpaths to run them.'),
+      h('h2', {}, 'Milling'),
+      state.heightmap
+        ? check('Apply heightmap', compensate, (v) => { compensate = v; })
+        : note('No heightmap: the board is assumed flat.'),
+      !connected && note('Connect a machine, on the right, to run these.'),
+      !job?.operations.length && note('Generate toolpaths to run them.'),
       runList(idle),
-
-      h('h2', {}, 'Console'),
-      h('pre', { id: 'log' }, machine.log.join('\n')),
     ];
   },
 };
+
+/** The controls that stay on screen whichever tab is open. */
+function machineControls() {
+  const connected = machine?.connected;
+  if (!connected) {
+    return [
+      h('h2', {}, 'Connection'),
+      select('Port', port,
+        [['simulator', 'Simulator'], ...ports.map((p) => [p.path, `${p.path} · ${p.description}`])],
+        (v) => { port = v; }),
+      h('div', { class: 'row' },
+        h('button', { class: 'primary', onclick: () => act({ action: 'connect', port }) }, 'Connect'),
+        h('button', { onclick: guard(scanPorts) }, 'Rescan USB')),
+      reconnecting && h('div', { class: 'warn' },
+        `Connection to ${reconnecting.port} lost. Trying again until it returns… ${reconnecting.error}`,
+        h('div', { class: 'row' }, h('button', { onclick: () => act({ action: 'disconnect' }) }, 'Stop trying'))),
+      note('The simulator behaves like a GRBL machine with a slightly warped board. A Genmitsu appears as a USB serial port.'),
+      machine?.message && h('div', { class: 'warn' }, machine.message),
+    ];
+  }
+  const busy = !!machine.task;
+  const idle = !busy && machine.state === 'Idle';
+  const jog = (label, x, y, z) => h('button', {
+    disabled: busy || machine.state === 'Alarm', onclick: () => act({ action: 'jog', x: x * jogStep, y: y * jogStep, z: z * jogStep, feed: jogFeed }),
+  }, label);
+  const gap = () => h('span');
+  const button = (label, action, enabled = idle) => h('button', { disabled: !enabled, onclick: () => act(action) }, label);
+  return [
+    h('h2', {}, `Connected: ${machine.port}`),
+    h('button', { onclick: () => act({ action: 'disconnect' }) }, 'Disconnect'),
+    positionReadout(),
+    h('h2', {}, 'Jog'),
+    select('Step mm', jogStep, [0.025, 0.1, 1, 10, 50].map((v) => [v, v]), (v) => { jogStep = Number(v); localStorage.setItem('cncdrive.jogStep', v); }),
+    select('Feed mm/min', jogFeed, [50, 200, 500, 1000].map((v) => [v, v]), (v) => { jogFeed = Number(v); localStorage.setItem('cncdrive.jogFeed', v); }),
+    // Z steps above 10 mm are refused by the server.
+    h('div', { class: 'jog' },
+      gap(), jog('Y+', 0, 1, 0), gap(), gap(), jog('Z+', 0, 0, 1),
+      jog('X−', -1, 0, 0), h('button', { onclick: () => act({ action: 'jog_cancel' }) }, '■'), jog('X+', 1, 0, 0), gap(), gap(),
+      gap(), jog('Y−', 0, -1, 0), gap(), gap(), jog('Z−', 0, 0, -1)),
+    h('div', { class: 'row' },
+      button('Set XY zero', { action: 'zero_xy' }),
+      button('Set Z zero here', { action: 'zero_z', compensate: compensate && !!state.heightmap }),
+      button('Go to XY zero', { action: 'goto_zero' })),
+    h('div', { class: 'row' },
+      h('button', {
+        disabled: !idle,
+        onclick: () => confirm('Probe clip on the bit and the copper? Jog the bit 1–3 mm above the board first. Z lifts a little, then probes down until it touches.') && act({ action: 'touch_off' }),
+      }, 'Probe Z zero'),
+      button('Reset', { action: 'reset' }, true),
+      button('Unlock ($X)', { action: 'unlock' }, !busy),
+      button('Home ($H)', { action: 'home' }, !busy)),
+    state.heightmap && note('After probing, both Z zero buttons keep the heightmap valid for a tool change: “Probe Z zero” goes back to its first point, and “Set Z zero here” allows for the surface height where the bit is.'),
+
+    spindleControls(idle),
+
+    h('h2', {}, 'Console'),
+    h('pre', { id: 'log' }, machine.log.join('\n')),
+  ];
+}
 
 /** A coordinate, or a dash until the controller has reported one. */
 const shown = (value) => (machine.position_known ? value.toFixed(3) : '—');
@@ -684,24 +713,33 @@ function runList(idle) {
   ];
 }
 
-const TABS = [['board', '1 · Board'], ['files', '2 · Files'], ['tools', '3 · Tools'], ['paths', '4 · Paths'], ['probe', '5 · Probe'], ['machine', '6 · Machine']];
+const TABS = [['board', '1 · Board'], ['files', '2 · Files'], ['tools', '3 · Tools'], ['paths', '4 · Paths'], ['probe', '5 · Probe'], ['milling', '6 · Milling']];
 
 function render() {
   if (!state) return;
   $('tabs').replaceChildren(...TABS.map(([id, label]) =>
     h('button', {
       class: id === tab ? 'on' : '',
-      onclick: () => { tab = id; render(); if (id === 'machine') guard(scanPorts)(); },
+      onclick: () => { tab = id; render(); },
     }, label)));
   const panel = $('panel');
   const scroll = panel.scrollTop;
   panel.replaceChildren(...PANELS[tab]().flat(3).filter(Boolean));
   panel.scrollTop = scroll;
-  const log = $('log');
-  if (log) log.scrollTop = log.scrollHeight;
+  renderMachine();
   renderLayers();
   for (const side of ['top', 'bottom']) $(`side-${side}`).classList.toggle('on', state.settings.side === side);
   draw();
+}
+
+function renderMachine() {
+  if (!state) return;
+  const box = $('controls');
+  const scroll = box.scrollTop;
+  box.replaceChildren(...machineControls().flat(3).filter(Boolean));
+  box.scrollTop = scroll;
+  const log = $('log');
+  if (log) log.scrollTop = log.scrollHeight;
 }
 
 function renderLayers() {
@@ -869,9 +907,71 @@ function trace(points, close) {
   if (close) ctx.closePath();
 }
 
-/** Blue (low) through green to red (high). */
-function heatColor(t, alpha = 1) {
-  return `hsla(${240 * (1 - Math.max(0, Math.min(1, t)))}, 75%, 55%, ${alpha})`;
+// Low to high: dark blue, blue, cyan, green, yellow, orange, red.
+const HEAT = [[48, 18, 110], [40, 90, 225], [30, 185, 215], [65, 195, 90], [240, 225, 60], [245, 140, 40], [200, 30, 35]];
+
+/** The colour for a height, where 0 is the lowest on the board and 1 the highest. */
+function heatRgb(t) {
+  const at = Math.max(0, Math.min(1, t)) * (HEAT.length - 1);
+  const i = Math.min(Math.floor(at), HEAT.length - 2);
+  return HEAT[i].map((v, k) => Math.round(v + (HEAT[i + 1][k] - v) * (at - i)));
+}
+const heatColor = (t) => `rgb(${heatRgb(t).join(',')})`;
+
+/** The height between probe points, given in grid cells. */
+function heightAt(map, fx, fy) {
+  const g = map.grid;
+  const ix = Math.min(Math.floor(fx), g.nx - 2);
+  const iy = Math.min(Math.floor(fy), g.ny - 2);
+  const [tx, ty] = [fx - ix, fy - iy];
+  const z = (x, y) => map.z[y * g.nx + x];
+  return (z(ix, iy) * (1 - tx) + z(ix + 1, iy) * tx) * (1 - ty) + (z(ix, iy + 1) * (1 - tx) + z(ix + 1, iy + 1) * tx) * ty;
+}
+
+let heatCache = null;
+
+/** A picture of the whole map, one colour per pixel. The first row is the front of the board. */
+function heatImage(map) {
+  if (heatCache?.map === map) return heatCache.image;
+  const g = map.grid;
+  const [lo, range] = mapRange(map);
+  const scale = 256 / Math.max((g.nx - 1) * g.dx, (g.ny - 1) * g.dy);
+  const image = document.createElement('canvas');
+  image.width = Math.max(2, Math.round((g.nx - 1) * g.dx * scale));
+  image.height = Math.max(2, Math.round((g.ny - 1) * g.dy * scale));
+  const into = image.getContext('2d');
+  const data = into.createImageData(image.width, image.height);
+  for (let j = 0; j < image.height; j++) {
+    for (let i = 0; i < image.width; i++) {
+      const z = heightAt(map, (i / (image.width - 1)) * (g.nx - 1), (j / (image.height - 1)) * (g.ny - 1));
+      data.data.set([...heatRgb((z - lo) / range), 255], (j * image.width + i) * 4);
+    }
+  }
+  into.putImageData(data, 0, 0);
+  heatCache = { map, image };
+  return image;
+}
+
+/** The colour scale, in the bottom-left corner of the view. */
+function heatLegend(map, ht) {
+  const [lo, range] = mapRange(map);
+  const [x, top, width, height] = [12, ht - 172, 14, 130];
+  ctx.fillStyle = '#15181ccc';
+  ctx.fillRect(x - 6, top - 28, 92, height + 38);
+  for (let i = 0; i < height; i++) {
+    ctx.fillStyle = heatColor(1 - i / (height - 1));
+    ctx.fillRect(x, top + i, width, 1.5);
+  }
+  ctx.fillStyle = '#dfe3e8';
+  ctx.font = '11px ui-monospace, monospace';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('Height mm', x, top - 17);
+  for (const t of [1, 0.5, 0]) {
+    const z = lo + range * t;
+    ctx.fillText(`${z > 0 ? '+' : ''}${z.toFixed(3)}`, x + width + 6, top + (1 - t) * (height - 1));
+  }
+  ctx.textBaseline = 'alphabetic';
 }
 
 function mapRange(map) {
@@ -891,7 +991,12 @@ function draw() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, ht);
   if (!state || !preview) return;
-  view === '3d' ? draw3d(w, ht) : draw2d(dpr);
+  if (view === '3d') return draw3d(w, ht);
+  draw2d(dpr);
+  if (state.heightmap && !hidden.has('heights')) {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    heatLegend(state.heightmap, ht);
+  }
 }
 
 function draw2d(dpr) {
@@ -932,14 +1037,14 @@ function draw2d(dpr) {
   const map = state.heightmap;
   if (map && !hidden.has('heights')) {
     const g = map.grid;
-    const [lo, range] = mapRange(map);
+    // See-through enough for the copper underneath to show.
+    ctx.globalAlpha = 0.7;
+    ctx.drawImage(heatImage(map), g.x0, g.y0, (g.nx - 1) * g.dx, (g.ny - 1) * g.dy);
+    ctx.globalAlpha = 1;
+    // Where it was actually measured.
+    ctx.fillStyle = '#000000a0';
     for (let y = 0; y < g.ny; y++) {
-      for (let x = 0; x < g.nx; x++) {
-        ctx.fillStyle = heatColor((map.z[y * g.nx + x] - lo) / range, 0.8);
-        ctx.beginPath();
-        ctx.arc(g.x0 + x * g.dx, g.y0 + y * g.dy, Math.min(4 * px, Math.min(g.dx, g.dy) / 6), 0, 2 * Math.PI);
-        ctx.fill();
-      }
+      for (let x = 0; x < g.nx; x++) ctx.fillRect(g.x0 + x * g.dx - 1.5 * px, g.y0 + y * g.dy - 1.5 * px, 3 * px, 3 * px);
     }
   } else if (tab === 'probe' && preview.grid) {
     const g = preview.grid;
@@ -1107,31 +1212,42 @@ function draw3d(w, ht) {
   const lift = (size * 0.2) / Math.max(range, 0.1); // vertical exaggeration
   const [sy, cy] = [Math.sin(orbit.yaw), Math.cos(orbit.yaw)];
   const [sp, cp] = [Math.sin(orbit.pitch), Math.cos(orbit.pitch)];
-  const project = (ix, iy) => {
-    const x = ix * g.dx - spanX / 2;
-    const y = iy * g.dy - spanY / 2;
-    const z = (map.z[iy * g.nx + ix] - lo - range / 2) * lift;
+  // fx and fy are in grid cells and may fall between probe points.
+  const project = (fx, fy) => {
+    const x = fx * g.dx - spanX / 2;
+    const y = fy * g.dy - spanY / 2;
+    const z = (heightAt(map, fx, fy) - lo - range / 2) * lift;
     const rx = x * cy - y * sy;
     const ry = x * sy + y * cy;
     return [w / 2 + rx * scale, ht / 2 - (ry * cp + z * sp) * scale, ry * sp - z * cp];
   };
   const quads = [];
-  for (let y = 0; y < g.ny - 1; y++) {
-    for (let x = 0; x < g.nx - 1; x++) {
-      const pts = [project(x, y), project(x + 1, y), project(x + 1, y + 1), project(x, y + 1)];
-      const z = (map.z[y * g.nx + x] + map.z[y * g.nx + x + 1] + map.z[(y + 1) * g.nx + x] + map.z[(y + 1) * g.nx + x + 1]) / 4;
-      quads.push({ pts, depth: pts.reduce((a, p) => a + p[2], 0), t: (z - lo) / range });
+  // Pieces per cell: enough to look smooth without drawing many thousands.
+  const n = Math.max(1, Math.min(8, Math.round(48 / Math.max(g.nx - 1, g.ny - 1))));
+  for (let j = 0; j < (g.ny - 1) * n; j++) {
+    for (let i = 0; i < (g.nx - 1) * n; i++) {
+      const [x0, x1, y0, y1] = [i / n, (i + 1) / n, j / n, (j + 1) / n];
+      const pts = [project(x0, y0), project(x1, y0), project(x1, y1), project(x0, y1)];
+      const z = heightAt(map, (i + 0.5) / n, (j + 0.5) / n);
+      // The sides of this piece that lie along a row or column of probe points.
+      const lines = [j % n === 0, (i + 1) % n === 0, (j + 1) % n === 0, i % n === 0];
+      quads.push({ pts, lines, depth: pts.reduce((a, p) => a + p[2], 0), t: (z - lo) / range });
     }
   }
   quads.sort((a, b) => b.depth - a.depth);
-  ctx.strokeStyle = '#00000060';
+  ctx.lineWidth = 1;
   for (const q of quads) {
-    ctx.fillStyle = heatColor(q.t);
+    ctx.fillStyle = ctx.strokeStyle = heatColor(q.t);
     ctx.beginPath();
     trace(q.pts, true);
     ctx.fill();
+    ctx.stroke(); // closes the hairline gaps between pieces
+    ctx.strokeStyle = '#00000070';
+    ctx.beginPath();
+    q.lines.forEach((on, side) => on && trace([q.pts[side], q.pts[(side + 1) % 4]], false));
     ctx.stroke();
   }
+  heatLegend(map, ht);
   ctx.fillStyle = '#dfe3e8';
   ctx.textAlign = 'left';
   ctx.fillText(`Height range ${(range * 1000).toFixed(0)} µm (vertical scale exaggerated) · drag to rotate`, 12, ht - 12);
@@ -1183,6 +1299,11 @@ canvas.addEventListener('wheel', (e) => {
 let lastShape = '';
 async function poll() {
   const reply = await api('machine');
+  // List the ports once at the start, and again whenever the connection goes.
+  // (The status is empty until something has been connected, so keep our own note.)
+  const linked = !!reply.status?.connected;
+  if (state && !linked && wasLinked !== false) guard(scanPorts)();
+  wasLinked = linked;
   machine = reply.status;
   reconnecting = reply.reconnecting;
   runs = reply.runs;
@@ -1224,7 +1345,8 @@ async function poll() {
   const shape = JSON.stringify([connected, machine?.state, !!t, machine?.message, !!state?.heightmap, runs, running, machine?.spindle, machine?.speed, machine?.max_speed, reconnecting]);
   if (shape !== lastShape) {
     lastShape = shape;
-    if (tab === 'machine' || tab === 'probe' || reply.new_map) render();
+    if (tab === 'probe' || tab === 'milling' || reply.new_map) render();
+    else renderMachine();
   }
   const bar = $('run-progress');
   if (bar && t) bar.value = t.done / Math.max(t.total, 1);

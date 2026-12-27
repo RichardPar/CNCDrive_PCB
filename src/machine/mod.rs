@@ -156,6 +156,8 @@ pub struct ProbeParams {
     /// How far below work zero a grid point may be.
     pub depth: f64,
     pub clearance: f64,
+    /// How far the bit rises from one grid point to travel to the next.
+    pub lift: f64,
 }
 
 impl ProbeParams {
@@ -916,10 +918,14 @@ fn probe_script(grid: &Grid, p: ProbeParams) -> VecDeque<Step> {
     }
     for i in 1..grid.points() {
         let (index, [x, y]) = grid.visit(i);
-        steps.push_back(Step::Send(format!("G0 X{} Y{}", num(x), num(y))));
+        steps.push_back(Step::Send(format!("G90 G0 X{} Y{}", num(x), num(y))));
         steps.push_back(Step::Probe(format!("G38.2 Z-{} F{}", num(p.depth), num(p.feed)), Some(index)));
-        steps.push_back(Step::Send(format!("G0 Z{}", num(p.clearance))));
+        // Rise only a little from where the surface was, so that there is
+        // little to creep back down at the next point.
+        steps.push_back(Step::Send(format!("G91 G0 Z{}", num(p.lift))));
     }
+    // Leave the controller in absolute mode, well clear of the board.
+    steps.push_back(Step::Send(format!("G90 G0 Z{}", num(p.clearance))));
     steps
 }
 
@@ -950,7 +956,7 @@ mod tests {
         m
     }
 
-    const PARAMS: ProbeParams = ProbeParams { feed: 25.0, depth: 2.0, clearance: 1.5 };
+    const PARAMS: ProbeParams = ProbeParams { feed: 25.0, depth: 2.0, clearance: 1.5, lift: 0.5 };
 
     fn jog_to_board(m: &Machine) {
         m.request(Command::Line("G0 Z-6".into())).unwrap();
