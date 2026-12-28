@@ -149,7 +149,7 @@ function machineProfile() {
 
 // ---------- Tool list ----------
 
-const KINDS = { vbit: 'V carve', drill: 'Drill', endmill: 'End mill', ball: 'Ball nose' };
+const KINDS = { vbit: 'V carve', drill: 'Drill', endmill: 'End mill', ball: 'Ball nose', surface: 'Surfacing' };
 const toolName = (t) => (t.kind === 'vbit' ? `V carve ${t.angle}° · ${t.dia} mm tip` : `${KINDS[t.kind]} ${t.dia} mm`);
 const ofKind = (kind) => state.tools.filter((t) => t.kind === kind);
 let newTool = { kind: 'drill', dia: 1.2, angle: 30 };
@@ -201,7 +201,7 @@ function toolList() {
     type: 'number', step, min: 0, value: newTool[key], onchange: (e) => { newTool[key] = Number(e.target.value); },
   });
   const kind = select('Type', newTool.kind, Object.entries(KINDS), (v) => {
-    newTool = { ...newTool, kind: v, dia: v === 'vbit' ? 0.1 : 1.0 };
+    newTool = { ...newTool, kind: v, dia: { vbit: 0.1, surface: 25 }[v] ?? 1.0 };
     render();
   });
   return h('details', {

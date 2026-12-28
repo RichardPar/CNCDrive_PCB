@@ -50,7 +50,7 @@ fn job(d: &Data) -> spoil::Job {
 
 pub(super) fn build_program(d: &Data, op: &str) -> Result<(String, Vec<String>), String> {
     let job = job(d);
-    let o = job.operations.iter().find(|o| o.id == op).ok_or("these holes cannot be cut as set up")?;
+    let o = job.operations.iter().find(|o| o.id == op).ok_or("this cannot be cut as set up")?;
     program_for(d, o, 0.0, None)
 }
 
@@ -68,9 +68,18 @@ async fn set_settings(State(app): State<App>, Json(new): Json<SpoilSettings>) ->
     let mut d = app.lock();
     d.collect();
     let old = &d.spoil.settings;
-    // The touch plate is used in probing only.
-    if (SpoilSettings { plate: new.plate, ..old.clone() }) != new {
-        d.spoil.runs.clear();
+    // Each mark stands until what it was for changes.
+    let area = |s: &SpoilSettings| (s.width, s.height, s.thickness);
+    let surfaced = |s: &SpoilSettings| (area(s), s.surface_tool, s.surface_depth, s.surface_step, s.stepover);
+    let drilled = |s: &SpoilSettings| {
+        (area(s), s.tool, s.hole, s.depth, s.step, (s.first_x, s.first_y), (s.spacing_x, s.spacing_y), s.columns, s.rows)
+    };
+    let (resurface, redrill) = (surfaced(old) != surfaced(&new), drilled(old) != drilled(&new));
+    if resurface {
+        d.spoil.runs.remove("surface");
+    }
+    if redrill {
+        d.spoil.runs.remove("holes");
     }
     d.store.remember_spoil(&new);
     d.spoil.settings = new;

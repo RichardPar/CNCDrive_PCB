@@ -33,6 +33,12 @@ pub struct SpoilSettings {
     pub columns: usize,
     pub rows: usize,
     pub tool: Option<ToolRef>,
+    /// Flattening the spoilboard before anything else.
+    pub surface_tool: Option<ToolRef>,
+    pub surface_depth: f64,
+    pub surface_step: f64,
+    /// Between passes, % of the bit's width.
+    pub stepover: f64,
 }
 
 impl Default for SpoilSettings {
@@ -52,6 +58,10 @@ impl Default for SpoilSettings {
             columns: 0,
             rows: 0,
             tool: None,
+            surface_tool: None,
+            surface_depth: 0.5,
+            surface_step: 0.5,
+            stepover: 40.0,
         }
     }
 }
@@ -72,6 +82,9 @@ impl SpoilSettings {
         check("first hole Y", self.first_y, 0.0, 3000.0)?;
         check("spacing X", self.spacing_x, 1.0, 1000.0)?;
         check("spacing Y", self.spacing_y, 1.0, 1000.0)?;
+        check("depth to skim off", self.surface_depth, 0.05, 10.0)?;
+        check("surfacing depth per pass", self.surface_step, 0.05, 3.0)?;
+        check("surfacing stepover", self.stepover, 10.0, 80.0)?;
         if self.columns > 500 || self.rows > 500 {
             return Err("at most 500 columns and 500 rows".into());
         }
@@ -88,6 +101,14 @@ pub struct Job {
     pub rows: usize,
     /// Empty when a check fails.
     pub operations: Vec<Operation>,
+    pub millable: bool,
+    /// Flattening the board; `None` until a bit is chosen for it.
+    pub surfacing: Option<Surfacing>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Surfacing {
+    pub checks: Vec<Check>,
     pub millable: bool,
 }
 
@@ -134,9 +155,84 @@ fn clear_hole(at: Pt, hole: f64, tool: f64, step: f64, depth: f64) -> Vec<P3> {
 
 pub fn generate(s: &SpoilSettings, tools: &[Tool], machine: &Settings) -> Job {
     let mut job = Job::default();
-    let tool = s
-        .tool
-        .and_then(|w| tools.iter().find(|t| t.kind == w.kind && t.dia == w.dia && t.angle == w.angle));
+    // Surfacing is run first, and stands or falls on its own.
+    if let Some(wanted) = s.surface_tool {
+        let (surfacing, operation) = surface(s, wanted, tools, machine);
+        job.surfacing = Some(surfacing);
+        job.operations.extend(operation);
+    }
+    holes(&mut job, s, tools, machine);
+    job
+}
+
+fn find(tools: &[Tool], wanted: ToolRef) -> Option<&Tool> {
+    tools.iter().find(|t| t.kind == wanted.kind && t.dia == wanted.dia && t.angle == wanted.angle)
+}
+
+/// Back and forth along X over the whole area, a level at a time. The bit's
+/// centre goes to the edges of the area, so it overhangs them by its radius.
+fn surface_path(width: f64, height: f64, stepover: f64, step: f64, depth: f64) -> Vec<P3> {
+    let n = (height / stepover).ceil().max(1.0) as usize;
+    let mut path = Vec::new();
+    for (k, z) in cam::levels(depth, step).into_iter().enumerate() {
+        for i in 0..=n {
+            // Each level starts where the one above ended.
+            let row = if k % 2 == 0 { i } else { n - i };
+            let y = height * row as f64 / n as f64;
+            let ends = if (k * (n + 1) + i).is_multiple_of(2) { [0.0, width] } else { [width, 0.0] };
+            path.extend(ends.map(|x| [x, y, z]));
+        }
+    }
+    path
+}
+
+fn surface(s: &SpoilSettings, wanted: ToolRef, tools: &[Tool], machine: &Settings) -> (Surfacing, Option<Operation>) {
+    let mut job = Job::default();
+    let fits = s.width <= machine.travel_x + 1e-6 && s.height <= machine.travel_y + 1e-6;
+    job.check(
+        "Area within the machine's travel",
+        fits,
+        format!("{} × {} mm; this machine travels {} × {} mm.", s.width, s.height, machine.travel_x, machine.travel_y),
+    );
+    job.check(
+        "Spoilboard left underneath",
+        s.surface_depth < s.thickness,
+        format!("Skims {} mm off {} mm of spoilboard.", s.surface_depth, s.thickness),
+    );
+    let z = s.surface_depth + machine.safe_z;
+    job.check("Z travel", z <= machine.travel_z, format!("Needs {z:.1} mm; this machine has {} mm.", machine.travel_z));
+    let tool = find(tools, wanted)
+        .filter(|t| matches!(t.kind, Kind::Surface | Kind::Endmill))
+        .and_then(|t| t.mill.map(|m| (t, m)));
+    if tool.is_none() {
+        job.check("Surfacing bit", false, "Choose a surfacing bit or an end mill from the tool list.");
+    }
+    let millable = job.checks.iter().all(|c| c.verdict != Verdict::Fail);
+    let operation = tool.filter(|_| millable).map(|(tool, mill)| {
+        let stepover = tool.dia * s.stepover / 100.0;
+        let mut o = Operation {
+            id: "surface".into(),
+            name: format!("Surface {} × {} mm, {} mm off", s.width, s.height, s.surface_depth),
+            tool: format!("{} mm {}", tool.dia, if tool.kind == Kind::Surface { "surfacing bit" } else { "end mill" }),
+            tool_dia: tool.dia,
+            feed: mill.feed,
+            plunge: mill.plunge,
+            spindle: mill.spindle,
+            paths: vec![surface_path(s.width, s.height, stepover, s.surface_step, s.surface_depth)],
+            drills: Vec::new(),
+            drill_depth: 0.0,
+            peck: 0.0,
+            minutes: 0.0,
+            cut_length: 0.0,
+        };
+        cam::estimate(&mut o, machine);
+        o
+    });
+    (Surfacing { checks: job.checks, millable }, operation)
+}
+
+fn holes(job: &mut Job, s: &SpoilSettings, tools: &[Tool], machine: &Settings) {
+    let tool = s.tool.and_then(|w| find(tools, w));
     let speeds = tool.and_then(|t| match t.kind {
         Kind::Endmill => t.mill.map(|c| (c.feed, c.plunge, c.spindle, c.reach)),
         Kind::Drill => t.drill.map(|d| (d.plunge, d.plunge, d.spindle, 0.0)),
@@ -166,7 +262,7 @@ pub fn generate(s: &SpoilSettings, tools: &[Tool], machine: &Settings) -> Job {
         },
     );
     if total == 0 || total > MAX_HOLES {
-        return job;
+        return;
     }
     // Back and forth, row by row.
     for row in 0..job.rows {
@@ -195,13 +291,21 @@ pub fn generate(s: &SpoilSettings, tools: &[Tool], machine: &Settings) -> Job {
             far[0] + out, far[1] + out, machine.travel_x, machine.travel_y
         ),
     );
+    // What is left once the planned surfacing has been done.
+    let skim = if s.surface_tool.is_some() { s.surface_depth } else { 0.0 };
+    let left = s.thickness - skim;
+    let board = if skim > 0.0 {
+        format!("{left} mm of spoilboard left after surfacing")
+    } else {
+        format!("{left} mm of spoilboard")
+    };
     job.check(
         "Stays in the spoilboard",
-        s.depth <= s.thickness + 1e-6,
-        if s.depth <= s.thickness + 1e-6 {
-            format!("{} mm deep in {} mm of spoilboard.", s.depth, s.thickness)
+        s.depth <= left + 1e-6,
+        if s.depth <= left + 1e-6 {
+            format!("{} mm deep in {board}.", s.depth)
         } else {
-            format!("{} mm deep would cut into the machine's bed, under {} mm of spoilboard.", s.depth, s.thickness)
+            format!("{} mm deep would cut into the machine's bed, under {board}.", s.depth)
         },
     );
     let z = s.depth + machine.safe_z;
@@ -209,7 +313,7 @@ pub fn generate(s: &SpoilSettings, tools: &[Tool], machine: &Settings) -> Job {
 
     let (Some(tool), Some((feed, plunge, spindle, reach))) = (tool, speeds) else {
         job.check("Cutter", false, "Choose an end mill or a drill from the tool list.");
-        return job;
+        return;
     };
     let drill = tool.kind == Kind::Drill;
     let (fits, why) = if drill {
@@ -232,7 +336,7 @@ pub fn generate(s: &SpoilSettings, tools: &[Tool], machine: &Settings) -> Job {
     }
     job.millable = job.checks.iter().all(|c| c.verdict != Verdict::Fail);
     if !job.millable {
-        return job;
+        return;
     }
 
     let mut o = Operation {
@@ -262,7 +366,6 @@ pub fn generate(s: &SpoilSettings, tools: &[Tool], machine: &Settings) -> Job {
     }
     cam::estimate(&mut o, machine);
     job.operations.push(o);
-    job
 }
 
 #[cfg(test)]
@@ -291,6 +394,39 @@ mod tests {
         let o = &job.operations[0];
         assert_eq!(o.paths.len(), 60);
         assert!(o.paths.iter().flatten().all(|p| (-6.0 - 1e-9..=0.0).contains(&p[2])));
+    }
+
+    #[test]
+    fn surfaces_the_whole_area_first() {
+        let mut all = tools();
+        let mut store = Store::open(None);
+        all.push(Tool { kind: Kind::Surface, dia: 25.0, angle: 0.0, iso: None, drill: None, mill: None });
+        store.set_tools(all).unwrap();
+        let tools = store.tools();
+        let mut s = SpoilSettings {
+            surface_tool: Some(ToolRef { kind: Kind::Surface, dia: 25.0, angle: 0.0 }),
+            surface_depth: 1.0,
+            ..settings()
+        };
+        let job = generate(&s, &tools, &Settings::default());
+        assert_eq!(job.operations.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["surface", "holes"]);
+        let path = &job.operations[0].paths[0];
+        // Rows no further apart than 40 % of the bit, the whole width each,
+        // and no diagonal across the board between them or between levels.
+        for w in path.windows(2) {
+            let (dx, dy) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
+            assert!(dx.abs() < 1e-9 || dy.abs() < 1e-9, "{w:?}");
+            assert!(dy.abs() <= 10.0 + 1e-9);
+        }
+        assert!(path.iter().all(|p| (0.0..=300.0).contains(&p[0]) && (0.0..=180.0).contains(&p[1])));
+        assert_eq!(path.last().unwrap()[2], -1.0);
+        // Holes count on the board being that much thinner, and a surfacing
+        // bit is not for making them.
+        s.depth = 11.5;
+        assert!(!generate(&s, &tools, &Settings::default()).millable);
+        s.tool = s.surface_tool;
+        let job = generate(&SpoilSettings { depth: 6.0, ..s }, &tools, &Settings::default());
+        assert!(!job.millable && job.surfacing.unwrap().millable);
     }
 
     #[test]

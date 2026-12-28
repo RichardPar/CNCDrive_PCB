@@ -20,6 +20,8 @@ pub enum Kind {
     Endmill,
     /// An end mill with a round end, for 3D surfaces.
     Ball,
+    /// A wide flat cutter for facing a spoilboard.
+    Surface,
 }
 
 /// A bit the user owns.
@@ -96,6 +98,7 @@ impl Tool {
             Kind::Vbit => (0.0, 3.0),
             Kind::Drill => (0.1, 10.0),
             Kind::Endmill | Kind::Ball => (0.2, 25.0),
+            Kind::Surface => (10.0, 80.0),
         };
         if !(lo..=hi).contains(&self.dia) {
             return Err(format!("the size must be between {lo} and {hi} mm"));
@@ -123,6 +126,10 @@ fn equip(tools: &mut [Tool], from: &Settings) -> bool {
             Kind::Drill if t.drill.is_none() => t.drill = Some(Drilling::of(from)),
             Kind::Endmill | Kind::Ball if t.mill.is_none() => {
                 t.mill = Some(Carving { feed: from.mill_feed, plunge: from.mill_plunge, spindle: from.spindle, reach: 0.0 });
+            }
+            // Its own starting speeds: the small bits' feeds would take all day.
+            Kind::Surface if t.mill.is_none() => {
+                t.mill = Some(Carving { feed: 600.0, plunge: 100.0, spindle: from.spindle, reach: 0.0 });
             }
             _ => continue,
         }
@@ -466,7 +473,7 @@ impl Store {
             if t.kind != Kind::Drill {
                 t.drill = None;
             }
-            if !matches!(t.kind, Kind::Endmill | Kind::Ball) {
+            if !matches!(t.kind, Kind::Endmill | Kind::Ball | Kind::Surface) {
                 t.mill = None;
             }
         }

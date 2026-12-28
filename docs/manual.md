@@ -3,7 +3,7 @@
 CNCDrive runs a GRBL 1.1 machine from a web page. It has four modes, chosen on the first
 page: **PCB**, which takes you from a KiCad design to a finished board, **Flat**, which cuts
 shapes from an SVG or DXF drawing into sheet material, **3D**, which carves an STL or STEP
-model out of a block, and **Spoilboard**, which puts a grid of holes in the wasteboard. For installing the program, see the
+model out of a block, and **Spoilboard**, which flattens the wasteboard and puts a grid of holes in it. For installing the program, see the
 [README](../README.md#getting-started).
 
 ![The first page](screenshots/home.png)
@@ -407,20 +407,36 @@ you open the page again.
 
 ## Spoilboard
 
-Choose **Spoilboard** on the first page to cut a grid of holes for clamps, dowels or inserts.
+Choose **Spoilboard** on the first page to flatten the wasteboard, drill it, or both.
 
 ![A grid of holes](screenshots/spoilboard.png)
 
-1. **Cutter:** add an end mill or drill to the **Tool list**, choose it, and set the depth per
-   pass. An end mill spirals out holes wider than itself and leaves a flat floor. A drill
-   makes only holes of its own size.
-2. **Grid:** give the area and spoilboard thickness, the hole diameter and depth, where the
-   first hole's centre is, and the spacing. It fits as many holes as it can; type **Columns**
-   or **Rows** to choose, and **As many as fit** to go back.
-3. Read the checks. The holes must be inside the area and the machine's travel, and no deeper
-   than the spoilboard, or nothing can be run.
-4. **Milling:** fix the spoilboard down, with its screws clear of the holes. Set XY zero at the
-   lower-left corner of the area and Z zero on top of the spoilboard, then press **Run**.
+Give the area and the spoilboard's thickness. Set XY zero at the lower-left corner of the area.
+
+### Surface
+
+1. Add the wide cutter to the **Tool list** as type **Surfacing**, with its cutting width. Open
+   it to set its feed, plunge and spindle speed; follow the maker's figures.
+2. Choose it, and set how much to **skim off**, the **depth per pass** and the **stepover**.
+3. Set Z zero on the **highest** point of the spoilboard, fit the bit and, on **Milling**, press
+   **Run** on the surfacing job.
+
+The centre of the bit goes right to the edges of the area, so the bit reaches half its width
+beyond them. Keep clamps, screws and the frame clear. If low spots are left untouched, skim
+more and run it again.
+
+### Holes
+
+1. **Cutter:** choose an end mill or drill, and set the depth per pass. An end mill spirals out
+   holes wider than itself and leaves a flat floor. A drill makes only holes of its own size.
+2. **Grid:** give the hole diameter and depth, where the first hole's centre is, and the
+   spacing. It fits as many holes as it can; type **Columns** or **Rows** to choose, and **As
+   many as fit** to go back.
+3. Change to the cutter and set Z zero again, on the new surface if you have just surfaced.
+   Press **Run** on the holes.
+
+Read the checks before running. The work must be inside the machine's travel and the holes no
+deeper than the spoilboard left after surfacing, or nothing can be run.
 
 ## When something goes wrong
 

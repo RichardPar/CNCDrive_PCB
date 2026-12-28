@@ -37,15 +37,18 @@ down the dog work.
 - **Flat**: SVG or DXF layers to cut-outs, pockets, engraving and holes in wood, plastic or metal
   sheet.
 - **3D**: an STL or STEP model carved from a block, from above.
-- **Spoilboard**: a grid of holes in the machine's own wasteboard.
+- **Spoilboard**: flattens the machine's own wasteboard and puts a grid of holes in it.
 
 ## Spoilboard
 
 ![A grid of holes ready to cut](docs/screenshots/spoilboard.png)
 
-Choose a drill or end mill, the hole size and depth, and the grid: as many holes as fit, or a
-number of columns and rows. It refuses holes beyond the machine's travel or deeper than the
-spoilboard. It has been run on the simulator only.
+- **Surfacing:** a wide cutter skims the whole area flat, back and forth.
+- **Holes:** choose a drill or end mill, the hole size and depth, and the grid: as many holes
+  as fit, or a number of columns and rows.
+
+It refuses work beyond the machine's travel or deeper than the spoilboard. It has been run on
+the simulator only.
 
 ## 3D milling
 
