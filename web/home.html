@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CNCDrive</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-180.png">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body class="home">
+  <main>
+    <img class="logo" src="/icon.svg" alt="CNCDrive logo">
+    <h1>CNC<span>Drive</span></h1>
+    <p class="lead">What are we milling today?</p>
+    <div class="choices">
+      <a class="choice" href="/pcb">
+        <svg viewBox="0 0 320 180" role="img" aria-label="A printed circuit board">
+          <rect width="320" height="180" fill="#12151a"/>
+          <rect x="50" y="28" width="220" height="124" rx="8" fill="#1f7a4d"/>
+          <g fill="none" stroke="#e8a94a" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M80 60h50l24 24h46"/><path d="M80 90h34l24 24h62"/><path d="M80 122h80l18-18"/><path d="M200 60h40v30"/>
+          </g>
+          <g fill="#e8a94a">
+            <circle cx="80" cy="60" r="8"/><circle cx="80" cy="90" r="8"/><circle cx="80" cy="122" r="8"/>
+            <circle cx="200" cy="84" r="8"/><circle cx="200" cy="114" r="8"/><circle cx="240" cy="90" r="8"/><circle cx="200" cy="60" r="8"/>
+          </g>
+          <g fill="#12151a">
+            <circle cx="80" cy="60" r="3"/><circle cx="80" cy="90" r="3"/><circle cx="80" cy="122" r="3"/>
+            <circle cx="200" cy="84" r="3"/><circle cx="200" cy="114" r="3"/><circle cx="240" cy="90" r="3"/><circle cx="200" cy="60" r="3"/>
+            <circle cx="62" cy="40" r="4"/><circle cx="258" cy="40" r="4"/><circle cx="62" cy="140" r="4"/><circle cx="258" cy="140" r="4"/>
+          </g>
+        </svg>
+        <h2>PCB</h2>
+        <p>Gerber and drill files to isolated, drilled and cut-out circuit boards.</p>
+      </a>
+      <a class="choice" href="/flat">
+        <svg viewBox="0 0 320 180" role="img" aria-label="Shapes cut from a flat sheet">
+          <rect width="320" height="180" fill="#12151a"/>
+          <rect x="50" y="28" width="220" height="124" rx="6" fill="#b98a55"/>
+          <g stroke="#a67842" stroke-width="2" fill="none"><path d="M50 58c60-10 140 14 220 2"/><path d="M50 98c70 14 150-12 220 4"/><path d="M50 132c60-8 160 10 220-4"/></g>
+          <path d="M94 50h60a12 12 0 0 1 12 12v56a12 12 0 0 1-12 12H94a12 12 0 0 1-12-12V62a12 12 0 0 1 12-12z" fill="#7d5a30" stroke="#4fc3f7" stroke-width="3"/>
+          <circle cx="212" cy="88" r="36" fill="none" stroke="#81c784" stroke-width="5" stroke-dasharray="46 8"/>
+          <path d="M194 90l12 12 24-28" fill="none" stroke="#ffb74d" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+          <g fill="#3d2b15"><circle cx="190" cy="136" r="5"/><circle cx="212" cy="136" r="5"/><circle cx="234" cy="136" r="5"/></g>
+        </svg>
+        <h2>Flat</h2>
+        <p>SVG layers to profiles, pockets, engraving and holes in wood, plastic or metal sheet.</p>
+      </a>
+      <div class="choice soon" aria-disabled="true">
+        <svg viewBox="0 0 320 180" role="img" aria-label="A solid block">
+          <rect width="320" height="180" fill="#12151a"/>
+          <path d="M160 36l80 36-80 36-80-36z" fill="#9aa4b0"/>
+          <path d="M80 72l80 36v44l-80-36z" fill="#6b7685"/>
+          <path d="M240 72l-80 36v44l80-36z" fill="#515b69"/>
+          <path d="M124 72c18-20 54-20 72 0-18 18-54 18-72 0z" fill="#7d8794"/>
+        </svg>
+        <h2>3D</h2>
+        <p>Coming later.</p>
+      </div>
+    </div>
+    <footer><a href="/about">About and licence</a></footer>
+  </main>
+</body>
+</html>

@@ -280,7 +280,9 @@ pub fn router(access: Access, sim_speed: f64, data_dir: Option<PathBuf>) -> (Rou
         get(move || async move { ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-cache")], body) })
     };
     let router = Router::new()
-        .route("/", page("text/html; charset=utf-8", include_str!("../web/index.html")))
+        .route("/", page("text/html; charset=utf-8", include_str!("../web/home.html")))
+        .route("/pcb", page("text/html; charset=utf-8", include_str!("../web/index.html")))
+        .route("/common.js", page("text/javascript; charset=utf-8", include_str!("../web/common.js")))
         .route("/app.js", page("text/javascript; charset=utf-8", include_str!("../web/app.js")))
         .route("/icon.svg", page("image/svg+xml", include_str!("../web/icon.svg")))
         .route(
