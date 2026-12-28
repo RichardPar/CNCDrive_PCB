@@ -150,6 +150,22 @@ impl Status {
     }
 }
 
+/// Each point is probed twice; the bit backs off this far in between.
+const REPROBE_LIFT: f64 = 0.3;
+/// How closely two probes of one spot must agree, in mm.
+const PROBE_AGREE: f64 = 0.02;
+
+/// The height to believe from repeated probes of one spot: the middle of the
+/// closest agreeing readings, or nothing if no two agree.
+fn agreed(samples: &[f64]) -> Option<f64> {
+    let mut v = samples.to_vec();
+    v.sort_by(f64::total_cmp);
+    v.windows(2)
+        .filter(|w| w[1] - w[0] <= PROBE_AGREE)
+        .min_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0])))
+        .map(|w| (w[0] + w[1]) / 2.0)
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ProbeParams {
     pub feed: f64,
@@ -190,8 +206,11 @@ pub enum Command {
 #[derive(Debug)]
 enum Step {
     Send(String),
-    /// Probe and remember the trigger height under this storage index.
-    Probe(String, Option<usize>),
+    /// Probe once and add the trigger height to the readings for this spot.
+    Probe(String),
+    /// Decide the height of the spot from its readings, probing again if they
+    /// disagree, and store it under this index of the heightmap.
+    Settle(Option<usize>, ProbeParams),
     /// Make the last trigger height work Z zero.
     ZeroZ,
 }
@@ -205,7 +224,7 @@ enum Task {
     Script {
         steps: VecDeque<Step>,
         waiting: bool,
-        record: Option<usize>,
+        samples: Vec<f64>,
         contact: Option<f64>,
         map: Option<(Grid, Vec<f64>, Option<f64>)>,
     },
@@ -493,7 +512,7 @@ impl Worker {
                 self.task = Some(Task::Script {
                     steps: probe_script(&grid, params),
                     waiting: false,
-                    record: None,
+                    samples: Vec::new(),
                     contact: None,
                     map: Some((grid, vec![0.0; grid.points()], None)),
                 });
@@ -504,9 +523,9 @@ impl Worker {
                 }
                 self.begin("zero", String::new(), "Finding Z zero".into(), 1);
                 self.task = Some(Task::Script {
-                    steps: touch_off_script(at, params),
+                    steps: touch_off_script(at, None, params),
                     waiting: false,
-                    record: None,
+                    samples: Vec::new(),
                     contact: None,
                     map: None,
                 });
@@ -633,6 +652,8 @@ impl Worker {
             return Ok(());
         }
         let Some(mut task) = self.task.take() else { return Ok(()) };
+        // Acted on once the task is back in place, so that it can be stopped.
+        let mut failure = None;
         match &mut task {
             Task::Stream { lines, next, in_flight } => {
                 while let Some(line) = lines.get(*next) {
@@ -645,28 +666,55 @@ impl Worker {
                     self.write_line(line)?;
                 }
             }
-            Task::Script { steps, waiting, record, contact, .. } => {
-                if !*waiting
-                    && let Some(step) = steps.pop_front() {
-                        let line = match step {
-                            Step::Send(l) => l,
-                            Step::Probe(l, index) => {
-                                *record = index;
-                                *contact = None;
-                                l
+            Task::Script { steps, waiting, samples, contact, map } => {
+                while !*waiting {
+                    let Some(step) = steps.pop_front() else { break };
+                    let line = match step {
+                        Step::Send(l) | Step::Probe(l) => l,
+                        Step::Settle(index, p) => {
+                            let Some(z) = agreed(samples) else {
+                                if samples.len() < 3 {
+                                    for s in again(p).into_iter().chain([Step::Settle(index, p)]).rev() {
+                                        steps.push_front(s);
+                                    }
+                                    continue;
+                                }
+                                let read: Vec<_> = samples.iter().map(|z| num(*z)).collect();
+                                failure = Some(format!(
+                                    "the probe readings at one spot disagree (machine Z {}); \
+                                     check the clip, and that the board is clean and held down",
+                                    read.join(", ")
+                                ));
+                                break;
+                            };
+                            samples.clear();
+                            *contact = Some(z);
+                            if let (Some(i), Some((_, heights, reference))) = (index, map.as_mut()) {
+                                heights[i] = z - *reference.get_or_insert(z);
+                                if let Some(p) = self.status.lock().unwrap().task.as_mut() {
+                                    p.done += 1;
+                                }
                             }
-                            Step::ZeroZ => match *contact {
-                                Some(z) => format!("G10 L2 P1 Z{}", num(z)),
-                                None => return self.fail("probe returned no position".into()),
-                            },
-                        };
-                        *waiting = true;
-                        self.write_line(&line)?;
-                    }
+                            continue;
+                        }
+                        Step::ZeroZ => match *contact {
+                            Some(z) => format!("G10 L2 P1 Z{}", num(z)),
+                            None => {
+                                failure = Some("probe returned no position".into());
+                                break;
+                            }
+                        },
+                    };
+                    *waiting = true;
+                    self.write_line(&line)?;
+                }
             }
         }
         self.task = Some(task);
-        Ok(())
+        match failure {
+            Some(why) => self.fail(why),
+            None => Ok(()),
+        }
     }
 
     fn receive(&mut self, line: &str) -> io::Result<()> {
@@ -787,20 +835,13 @@ impl Worker {
         let pos = parts.next().unwrap_or("");
         let success = parts.next() == Some("1");
         let z = pos.split(',').nth(2).and_then(|v| v.parse::<f64>().ok());
-        let Some(Task::Script { record, contact, map, .. }) = self.task.as_mut() else {
+        let Some(Task::Script { samples, .. }) = self.task.as_mut() else {
             return Ok(());
         };
         let (true, Some(z)) = (success, z) else {
             return self.fail("probe failed to make contact".into());
         };
-        *contact = Some(z);
-        if let (Some(i), Some((_, heights, reference))) = (*record, map.as_mut()) {
-            let r = *reference.get_or_insert(z);
-            heights[i] = z - r;
-            if let Some(p) = self.status.lock().unwrap().task.as_mut() {
-                p.done += 1;
-            }
-        }
+        samples.push(z);
         Ok(())
     }
 
@@ -871,12 +912,15 @@ impl Worker {
             None => false,
         };
         if complete {
+            let mut warning = String::new();
             if let Some(Task::Script { map: Some((grid, z, _)), .. }) = self.task.take() {
-                s.probed = Some(HeightMap { grid, z });
+                let map = HeightMap { grid, z };
+                warning = odd_warning(&map);
+                s.probed = Some(map);
             }
             self.task = None;
             if let Some(p) = s.end_task(true) {
-                s.message = format!("{} finished.", p.name);
+                s.message = format!("{} finished.{warning}", p.name);
             }
         }
     }
@@ -887,7 +931,35 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-fn touch_off_script(at: Option<[f64; 2]>, p: ProbeParams) -> VecDeque<Step> {
+/// Points that may be swarf or a bad contact rather than the board.
+fn odd_warning(map: &HeightMap) -> String {
+    let odd = map.odd_points();
+    if odd.is_empty() {
+        return String::new();
+    }
+    let at: Vec<_> = odd.iter().take(6).map(|p| format!("X{:.1} Y{:.1}", p[0], p[1])).collect();
+    let more = if odd.len() > at.len() { format!(" and {} more", odd.len() - at.len()) } else { String::new() };
+    format!(
+        " CHECK BEFORE MILLING: the height at {}{more} differs sharply from the points around it. \
+         Look for swarf or a loose board there, then probe again.",
+        at.join(", ")
+    )
+}
+
+/// Back off from a contact and probe the same spot again, more slowly.
+fn again(p: ProbeParams) -> [Step; 2] {
+    [
+        Step::Send(format!("G91 G0 Z{}", num(REPROBE_LIFT))),
+        Step::Probe(format!("G91 G38.2 Z-{} F{}", num(REPROBE_LIFT + 0.5), num((p.feed / 2.0).max(1.0)))),
+    ]
+}
+
+/// Probe a spot with `first`, then again, and settle on a height.
+fn measure(first: String, index: Option<usize>, p: ProbeParams) -> impl Iterator<Item = Step> {
+    [Step::Probe(first)].into_iter().chain(again(p)).chain([Step::Settle(index, p)])
+}
+
+fn touch_off_script(at: Option<[f64; 2]>, index: Option<usize>, p: ProbeParams) -> VecDeque<Step> {
     let mut steps = VecDeque::from([
         Step::Send("G21 G90 G94 G54".into()),
         Step::Send("G92.1".into()),
@@ -896,10 +968,7 @@ fn touch_off_script(at: Option<[f64; 2]>, p: ProbeParams) -> VecDeque<Step> {
         steps.push_back(Step::Send(format!("G91 G0 Z{}", num(p.clearance))));
         steps.push_back(Step::Send(format!("G90 G0 X{} Y{}", num(x), num(y))));
     }
-    steps.push_back(Step::Probe(
-        format!("G91 G38.2 Z-{} F{}", num(p.first_reach()), num(p.feed)),
-        None,
-    ));
+    steps.extend(measure(format!("G91 G38.2 Z-{} F{}", num(p.first_reach()), num(p.feed)), index, p));
     steps.push_back(Step::Send("G90".into()));
     steps.push_back(Step::ZeroZ);
     steps.push_back(Step::Send(format!("G0 Z{}", num(p.clearance))));
@@ -908,18 +977,13 @@ fn touch_off_script(at: Option<[f64; 2]>, p: ProbeParams) -> VecDeque<Step> {
 
 /// The first point defines work Z zero; the rest are probed relative to it.
 fn probe_script(grid: &Grid, p: ProbeParams) -> VecDeque<Step> {
+    // The zeroing probe is also the first grid point.
     let (first, at) = grid.visit(0);
-    let mut steps = touch_off_script(Some(at), p);
-    // Record the zeroing probe as the first grid point.
-    for s in &mut steps {
-        if let Step::Probe(_, index) = s {
-            *index = Some(first);
-        }
-    }
+    let mut steps = touch_off_script(Some(at), Some(first), p);
     for i in 1..grid.points() {
         let (index, [x, y]) = grid.visit(i);
         steps.push_back(Step::Send(format!("G90 G0 X{} Y{}", num(x), num(y))));
-        steps.push_back(Step::Probe(format!("G38.2 Z-{} F{}", num(p.depth), num(p.feed)), Some(index)));
+        steps.extend(measure(format!("G38.2 Z-{} F{}", num(p.depth), num(p.feed)), Some(index), p));
         // Rise only a little from where the surface was, so that there is
         // little to creep back down at the next point.
         steps.push_back(Step::Send(format!("G91 G0 Z{}", num(p.lift))));
@@ -980,6 +1044,54 @@ mod tests {
         }
         // Work zero was set on the surface at the reference point.
         assert!((s.wco[2] - sim::surface(2.0, 2.0)).abs() < 0.002);
+    }
+
+    /// A simulator whose chosen probe readings are off by the given amounts.
+    struct Noisy(sim::Simulator, VecDeque<f64>);
+
+    impl Transport for Noisy {
+        fn write(&mut self, data: &[u8]) -> io::Result<()> {
+            self.0.write(data)
+        }
+        fn read_line(&mut self, timeout: Duration) -> io::Result<Option<String>> {
+            let line = self.0.read_line(timeout)?;
+            Ok(line.map(|l| {
+                let Some(body) = l.strip_prefix("[PRB:") else { return l };
+                let off = self.1.pop_front().unwrap_or(0.0);
+                let (pos, ok) = body.trim_end_matches(']').split_once(':').unwrap();
+                let mut v: Vec<f64> = pos.split(',').map(|n| n.parse().unwrap()).collect();
+                v[2] += off;
+                format!("[PRB:{:.3},{:.3},{:.3}:{ok}]", v[0], v[1], v[2])
+            }))
+        }
+    }
+
+    fn probe_with(errors: &[f64]) -> Machine {
+        let link = Box::new(Noisy(sim::Simulator::new(5000.0), errors.iter().copied().collect()));
+        let m = Machine::connect(link, "sim").unwrap();
+        wait(&m, |s| s.state == "Idle");
+        jog_to_board(&m);
+        let grid = Grid { x0: 2.0, y0: 2.0, dx: 20.0, dy: 15.0, nx: 2, ny: 2 };
+        m.request(Command::Probe { grid, params: PARAMS }).unwrap();
+        m
+    }
+
+    #[test]
+    fn one_bad_reading_is_outvoted() {
+        // The first reading of the second point is 0.15 mm high.
+        let m = probe_with(&[0.0, 0.0, 0.15]);
+        wait(&m, |s| s.probed.is_some());
+        let s = m.status.lock().unwrap();
+        let want = sim::surface(22.0, 2.0) - sim::surface(2.0, 2.0);
+        assert!((s.probed.as_ref().unwrap().z[1] - want).abs() < 0.002);
+        assert!(s.message.starts_with("Probing the surface finished"), "{}", s.message);
+    }
+
+    #[test]
+    fn readings_that_never_agree_stop_the_probing() {
+        let m = probe_with(&[0.0, 0.1, 0.2]);
+        wait(&m, |s| s.message.contains("disagree") && s.task.is_none());
+        assert!(m.status.lock().unwrap().probed.is_none());
     }
 
     #[test]

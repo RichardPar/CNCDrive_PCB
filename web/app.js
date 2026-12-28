@@ -674,6 +674,15 @@ function spindleControls(idle) {
   ];
 }
 
+/** Whether a run of this operation will follow the probed surface. */
+function heightNote(op) {
+  if (op.id === 'align') return 'Pin holes do not use the heightmap.';
+  if (!state.heightmap) return 'NO HEIGHTMAP: the board is assumed to be perfectly flat.';
+  if (!compensate) return 'HEIGHTMAP SWITCHED OFF: the board is assumed to be perfectly flat.';
+  const [, range] = mapRange(state.heightmap);
+  return `The heightmap will be applied (the surface varies by ${range.toFixed(3)} mm).`;
+}
+
 /** The operations in machining order, each showing where it stands. */
 function runList(idle) {
   const ops = job?.operations || [];
@@ -699,7 +708,7 @@ function runList(idle) {
       op.id === running && h('progress', { id: 'run-progress', max: 1, value: 0 }),
       h('button', {
         disabled: !idle,
-        onclick: () => confirm(`${question}\n\nIs the ${op.tool} fitted and Z zeroed for it? The spindle will start.`)
+        onclick: () => confirm(`${question}\n\n${heightNote(op)}\n\nIs the ${op.tool} fitted and Z zeroed for it? The spindle will start.`)
           && act({ action: 'run', op: op.id, compensate: compensate && !!state.heightmap }),
       }, mark ? 'Run again' : 'Run'));
   };
@@ -713,7 +722,7 @@ function runList(idle) {
   ];
 }
 
-const TABS = [['board', '1 · Board'], ['files', '2 · Files'], ['tools', '3 · Tools'], ['paths', '4 · Paths'], ['probe', '5 · Probe'], ['milling', '6 · Milling']];
+const TABS = [['board', '1 · Board'], ['files', '2 · Files'], ['tools', '3 · Tools'], ['probe', '4 · Probe'], ['paths', '5 · Paths'], ['milling', '6 · Milling']];
 
 function render() {
   if (!state) return;
@@ -1308,7 +1317,9 @@ async function poll() {
   reconnecting = reply.reconnecting;
   runs = reply.runs;
   running = reply.running;
-  if (reply.new_map) {
+  // The server's heightmap differs from the one this page holds.
+  const newMap = !!state && reply.map !== state.map;
+  if (newMap) {
     state = await api('state');
     lastShape = '';
   }
@@ -1345,7 +1356,7 @@ async function poll() {
   const shape = JSON.stringify([connected, machine?.state, !!t, machine?.message, !!state?.heightmap, runs, running, machine?.spindle, machine?.speed, machine?.max_speed, reconnecting]);
   if (shape !== lastShape) {
     lastShape = shape;
-    if (tab === 'probe' || tab === 'milling' || reply.new_map) render();
+    if (tab === 'probe' || tab === 'milling' || newMap) render();
     else renderMachine();
   }
   const bar = $('run-progress');
@@ -1358,7 +1369,7 @@ async function poll() {
       log.scrollTop = log.scrollHeight;
     }
   }
-  if (connected || reply.new_map) draw();
+  if (connected || newMap) draw();
 }
 
 async function pollLoop() {
@@ -1440,6 +1451,19 @@ for (const [id, mode] of [['view2d', '2d'], ['view3d', '3d']]) {
 for (const side of ['top', 'bottom']) $(`side-${side}`).onclick = () => saveSettings({ side });
 $('fit').onclick = () => { orbit.zoom = 1; fit(); };
 $('fit-board').onclick = () => { orbit.zoom = 1; fitBoard(); };
+
+/** Turn the design a quarter turn, as seen on screen. */
+function rotateDesign(clockwise) {
+  if (!state) return;
+  if ((state.heightmap || Object.keys(runs || {}).length)
+    && !confirm('Rotating moves the tracks on the board. Do not do this to a partly milled board. '
+      + 'The heightmap covers the area probed before, so probe again. Rotate?')) return;
+  // The bottom side is mirrored after it is rotated, which reverses the sense.
+  const step = clockwise === (state.settings.side === 'bottom') ? 90 : 270;
+  saveSettings({ rotation: (state.settings.rotation + step) % 360 });
+}
+$('rotate-left').onclick = () => rotateDesign(false);
+$('rotate-right').onclick = () => rotateDesign(true);
 new ResizeObserver(draw).observe(canvas);
 document.addEventListener('dragover', (e) => { e.preventDefault(); document.body.classList.add('dragging'); });
 document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.classList.remove('dragging'); });

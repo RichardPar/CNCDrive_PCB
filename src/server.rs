@@ -21,6 +21,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -367,6 +368,18 @@ async fn guard(State(access): State<Access>, headers: HeaderMap, req: Request, n
     }
 }
 
+/// Tells one heightmap from another. Every page compares this with the map it
+/// holds, however and by whomever the map was changed.
+fn map_id(map: Option<&HeightMap>) -> Option<String> {
+    map.map(|m| {
+        let mut h = DefaultHasher::new();
+        let g = m.grid;
+        (g.nx, g.ny).hash(&mut h);
+        [g.x0, g.y0, g.dx, g.dy].iter().chain(&m.z).for_each(|v| v.to_bits().hash(&mut h));
+        format!("{:016x}", h.finish())
+    })
+}
+
 async fn state(State(app): State<App>) -> Json<Value> {
     let mut d = app.lock();
     d.collect();
@@ -388,6 +401,7 @@ async fn state(State(app): State<App>) -> Json<Value> {
         "tools": d.store.tools(),
         "files": files,
         "heightmap": d.heightmap,
+        "map": map_id(d.heightmap.as_ref()),
         "derived": {
             "cut_width": s.cut_width(),
             "iso_depth": s.iso_depth(),
@@ -626,10 +640,7 @@ async fn clear_map(State(app): State<App>) -> Json<Value> {
 
 async fn machine_status(State(app): State<App>) -> Json<Value> {
     let mut d = app.lock();
-    let had = d.heightmap.is_some();
-    let before = d.heightmap.as_ref().map(|m| m.z.clone());
     d.collect();
-    let new_map = d.heightmap.is_some() && (!had || d.heightmap.as_ref().map(|m| &m.z) != before.as_ref());
     let status = d.machine.as_ref().map(|m| m.status.lock().unwrap().clone());
     // The running task's side is part of its id; the page wants the operation.
     let running = status.as_ref().and_then(|s| s.task.as_ref()).and_then(|t| {
@@ -640,7 +651,7 @@ async fn machine_status(State(app): State<App>) -> Json<Value> {
         json!({ "port": d.wanted.as_ref().map(|w| &w.port), "error": d.retry_error })
     });
     Json(json!({
-        "status": status, "new_map": new_map, "runs": d.run_marks(), "running": running,
+        "status": status, "map": map_id(d.heightmap.as_ref()), "runs": d.run_marks(), "running": running,
         "reconnecting": reconnecting,
     }))
 }

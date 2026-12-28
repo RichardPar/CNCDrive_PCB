@@ -93,6 +93,41 @@ impl HeightMap {
             && p[1] <= g.y0 + g.dy * (g.ny - 1) as f64 + slack
     }
 
+    /// Points far from the middle value of their neighbours. A board does not
+    /// bend that sharply, so they are more likely swarf or a bad contact.
+    /// Corners have too few neighbours to judge.
+    pub fn odd_points(&self) -> Vec<Pt> {
+        let g = self.grid;
+        let mut odd = Vec::new();
+        for y in 0..g.ny {
+            for x in 0..g.nx {
+                let mut near = Vec::with_capacity(4);
+                if x > 0 {
+                    near.push(self.z[y * g.nx + x - 1]);
+                }
+                if x + 1 < g.nx {
+                    near.push(self.z[y * g.nx + x + 1]);
+                }
+                if y > 0 {
+                    near.push(self.z[(y - 1) * g.nx + x]);
+                }
+                if y + 1 < g.ny {
+                    near.push(self.z[(y + 1) * g.nx + x]);
+                }
+                if near.len() < 3 {
+                    continue;
+                }
+                near.sort_by(f64::total_cmp);
+                let n = near.len();
+                let middle = (near[(n - 1) / 2] + near[n / 2]) / 2.0;
+                if (self.z[y * g.nx + x] - middle).abs() > 0.08 {
+                    odd.push([g.x0 + x as f64 * g.dx, g.y0 + y as f64 * g.dy]);
+                }
+            }
+        }
+        odd
+    }
+
     pub fn max(&self) -> f64 {
         self.z.iter().copied().fold(0.0, f64::max)
     }
@@ -114,6 +149,18 @@ mod tests {
         assert!((h.at([5.0, 5.0]) - 0.15).abs() < 1e-12);
         assert!((h.at([10.0, 0.0]) - 0.1).abs() < 1e-12);
         assert!((h.at([-5.0, 99.0]) - 0.2).abs() < 1e-12);
+    }
+
+    #[test]
+    fn finds_a_bump_but_not_a_tilt() {
+        let grid = Grid { x0: 0.0, y0: 0.0, dx: 10.0, dy: 10.0, nx: 5, ny: 4 };
+        let mut z: Vec<f64> = (0..20).map(|i| 0.07 * (i / 5) as f64 + 0.03 * (i % 5) as f64).collect();
+        let flat = HeightMap { grid, z: z.clone() };
+        assert!(flat.odd_points().is_empty());
+        // Two bad readings side by side.
+        z[2 * 5 + 1] += 0.15;
+        z[2 * 5 + 2] += 0.16;
+        assert_eq!(HeightMap { grid, z }.odd_points(), [[10.0, 20.0], [20.0, 20.0]]);
     }
 
     #[test]

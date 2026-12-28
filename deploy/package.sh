@@ -19,7 +19,7 @@ env "CARGO_TARGET_$(echo "$TARGET" | tr 'a-z-' 'A-Z_')_LINKER=rust-lld" \
 rm -rf "dist/$NAME"
 mkdir -p "dist/$NAME"
 cp "target/$TARGET/release/cncdrive" deploy/cncdrive.service deploy/install.sh \
-    README.md LICENSE.md THIRD-PARTY.md "dist/$NAME/"
+    README.md LICENSE.md THIRD-PARTY.md docs/manual.pdf "dist/$NAME/"
 # The libraries' licences have to travel with the program.
 cargo metadata --format-version 1 --filter-platform "$TARGET" |
     python3 -c '

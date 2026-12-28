@@ -130,3 +130,5 @@ body.about { display: block; height: auto; overflow: auto; }
 .about h1 { font-size: 28px; }
 .about h2 { font-size: 17px; margin-top: 26px; }
 .about a { color: var(--accent); }
+.about .facts { border-collapse: collapse; }
+.about .facts th { text-align: left; color: var(--muted); font-weight: normal; padding: 2px 16px 2px 0; }
