@@ -27,6 +27,7 @@ const page = {
   },
   zeroZ: () => ({ action: 'zero_z', compensate: compensate && !!state.heightmap }),
   touchOff: () => ({ action: 'touch_off' }),
+  probeQuestion: () => 'Probe clip on the bit and the copper? Jog the bit 1–3 mm above the board first. Z lifts a little, then probes down until it touches.',
   machineNote: () => state.heightmap && note('After probing, both Z zero buttons keep the heightmap valid for a tool change: “Probe Z zero” goes back to its first point, and “Set Z zero here” allows for the surface height where the bit is.'),
   runs: (reply) => reply.runs,
   running: (reply) => reply.running,

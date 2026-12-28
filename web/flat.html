@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CNCDrive · Flat</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-180.png">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <h1><a href="/" title="Choose what to mill"><img src="/icon.svg" alt="">CNC<span>Drive</span></a></h1>
+    <span class="mode">Flat</span>
+    <div id="dro">Not connected</div>
+    <div id="task"></div>
+    <a id="about" href="/about" target="_blank" title="About and licence">About</a>
+    <button id="pause" disabled>Pause</button>
+    <button id="resume" disabled>Resume</button>
+    <button id="stop" class="danger" disabled title="Feed hold, then reset (Esc)">STOP</button>
+  </header>
+
+  <nav id="tabs"></nav>
+  <aside id="panel"></aside>
+
+  <main>
+    <div id="alarm" role="alert" hidden>
+      <strong>ALARM</strong>
+      <span id="alarm-text"></span>
+      <button id="alarm-reset" title="Soft reset the controller">RESET</button>
+      <button id="alarm-unlock" title="Clear the alarm lock ($X)">UNLOCK</button>
+    </div>
+    <div id="restore" role="alert" hidden>
+      <strong>WORK ZERO</strong>
+      <span id="restore-text"></span>
+      <button id="restore-apply" title="Put work zero back where it was">RESTORE</button>
+      <button id="restore-discard" title="Keep the zero the controller has now">DISCARD</button>
+    </div>
+    <div id="toolbar">
+      <button id="fit">Fit table</button>
+      <button id="fit-board">Fit stock</button>
+      <span class="sides">
+        <button id="rotate-left" title="Turn the drawing 90° anticlockwise">⟲ Rotate</button>
+        <button id="rotate-right" title="Turn the drawing 90° clockwise">⟳ Rotate</button>
+      </span>
+      <button id="camera-toggle" hidden>Camera</button>
+      <span id="layers"></span>
+      <span id="cursor"></span>
+    </div>
+    <canvas id="canvas"></canvas>
+    <div id="toast" role="status"></div>
+  </main>
+
+  <aside id="machine">
+    <div id="controls"></div>
+    <figure id="camera" hidden>
+      <img id="camera-image" alt="Live view from the webcam">
+      <figcaption id="camera-name"></figcaption>
+    </figure>
+  </aside>
+  <script src="/common.js"></script>
+  <script src="/flat.js"></script>
+</body>
+</html>

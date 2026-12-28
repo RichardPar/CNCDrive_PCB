@@ -245,7 +245,7 @@ function machineControls() {
     h('div', { class: 'row' },
       h('button', {
         disabled: !idle,
-        onclick: () => confirm('Probe clip on the bit and the copper? Jog the bit 1–3 mm above the board first. Z lifts a little, then probes down until it touches.') && act(page.touchOff()),
+        onclick: () => confirm(page.probeQuestion()) && act(page.touchOff()),
       }, 'Probe Z zero'),
       button('Reset', { action: 'reset' }, true),
       button('Unlock ($X)', { action: 'unlock' }, !busy),
@@ -320,7 +320,7 @@ function spindleControls(idle) {
       button('Reverse (CCW)', 'ccw'),
       h('button', { class: 'danger', disabled: !idle, onclick: () => act({ action: 'spindle', dir: 'off', speed: 0 }) }, 'Off')),
     machine.laser_mode && h('div', { class: 'warn' }, 'The controller is in laser mode ($32=1): the spindle may only turn during cutting moves.'),
-    note('PCB drills and end mills cut clockwise. Reverse works only if your controller board has the direction output wired.'),
+    note('Drills and end mills cut clockwise. Reverse works only if your controller board has the direction output wired.'),
   ];
 }
 

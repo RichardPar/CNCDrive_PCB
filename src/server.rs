@@ -1,5 +1,7 @@
 //! HTTP API and the embedded web page.
 
+mod flat_api;
+
 use crate::archive;
 use crate::cam::{self, Job, Operation};
 use crate::camera::Camera;
@@ -57,6 +59,8 @@ struct Data {
     retry_error: String,
     /// What has been run on the board now on the table, keyed "side:operation".
     runs: BTreeMap<String, RunMark>,
+    /// The flat milling project, held beside the board.
+    flat: flat_api::Project,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -140,8 +144,12 @@ impl Data {
             let percent = o.done * 100 / o.total.max(1);
             let mark = RunMark { done: o.completed, percent, at };
             // A later aborted repeat does not undo a finished run.
-            if o.completed || !self.runs.get(&o.id).is_some_and(|r| r.done) {
-                self.runs.insert(o.id, mark);
+            let (runs, key) = match o.id.strip_prefix(flat_api::RUN) {
+                Some(op) => (&mut self.flat.runs, op.to_string()),
+                None => (&mut self.runs, o.id),
+            };
+            if o.completed || !runs.get(&key).is_some_and(|r| r.done) {
+                runs.insert(key, mark);
             }
         }
         if let Some(map) = status.probed.take() {
@@ -196,6 +204,10 @@ impl Data {
         }
         if new_blank {
             self.runs.clear();
+        }
+        // Flat toolpaths depend on the machine, though not on the board.
+        if (old.travel_x, old.travel_y, old.travel_z, old.safe_z) != (s.travel_x, s.travel_y, s.travel_z, s.safe_z) {
+            self.flat.changed();
         }
         self.settings = s;
         self.store.remember(&self.settings);
@@ -271,7 +283,8 @@ pub fn router(access: Access, sim_speed: f64, data_dir: Option<PathBuf>) -> (Rou
     let store = Store::open(data_dir);
     let mut settings = store.last();
     store.sync_bits(&mut settings);
-    let data = Data { settings, store, ..Data::default() };
+    let flat = flat_api::Project::new(store.flat());
+    let data = Data { settings, store, flat, ..Data::default() };
     let app = App { data: Arc::new(Mutex::new(data)), sim_speed, camera: Camera::default(), journal, sim_journal: Journal::open(None) };
     let shutdown = Shutdown(app.data.clone());
     let watched = app.clone();
@@ -313,6 +326,9 @@ pub fn router(access: Access, sim_speed: f64, data_dir: Option<PathBuf>) -> (Rou
         .route("/api/ports", get(ports))
         .route("/api/camera", get(camera_info))
         .route("/api/camera/frame", get(camera_frame))
+        .route("/flat", page("text/html; charset=utf-8", include_str!("../web/flat.html")))
+        .route("/flat.js", page("text/javascript; charset=utf-8", include_str!("../web/flat.js")))
+        .merge(flat_api::routes())
         .layer(DefaultBodyLimit::max(48 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(access, guard))
         .with_state(app);
@@ -422,6 +438,7 @@ async fn set_settings(State(app): State<App>, Json(s): Json<Settings>) -> Api<Js
 async fn set_tools(State(app): State<App>, Json(tools): Json<Vec<Tool>>) -> Api<Json<Value>> {
     let mut d = app.lock();
     d.store.set_tools(tools)?;
+    d.flat.changed();
     // An edit to the bit in use takes effect at once.
     let mut s = d.settings.clone();
     d.store.sync_bits(&mut s);
@@ -660,6 +677,8 @@ async fn machine_status(State(app): State<App>) -> Json<Value> {
     Json(json!({
         "status": status, "map": map_id(d.heightmap.as_ref()), "runs": d.run_marks(), "running": running,
         "reconnecting": reconnecting,
+        "flat_runs": d.flat.runs,
+        "flat_running": status.as_ref().and_then(|s| s.task.as_ref()).and_then(|t| t.id.strip_prefix(flat_api::RUN)),
     }))
 }
 
@@ -693,6 +712,11 @@ enum Action {
     Reset,
     /// Forget what has been run: a fresh blank is on the table.
     ClearRuns,
+    /// Zeroing and running for flat work, which has no heightmap.
+    FlatZeroZ,
+    FlatTouchOff,
+    FlatRun { op: String },
+    FlatClearRuns,
 }
 
 fn probe_params(s: &Settings) -> ProbeParams {
@@ -779,6 +803,10 @@ async fn machine_action(State(app): State<App>, Json(a): Json<Action>) -> Api<Js
         d.runs.clear();
         return Ok(Json(json!({})));
     }
+    if let Action::FlatClearRuns = a {
+        d.flat.runs.clear();
+        return Ok(Json(json!({})));
+    }
     if let Action::Disconnect = a {
         // A job cut off by disconnecting still shows as stopped.
         if let Some(m) = &d.machine {
@@ -796,7 +824,9 @@ async fn machine_action(State(app): State<App>, Json(a): Json<Action>) -> Api<Js
     let s = d.settings.clone();
     d.machine.as_ref().ok_or("connect to a machine first")?;
     let line = |l: String| Command::Line(l);
-    let new_origin = matches!(a, Action::ZeroXy);
+    // A flat job's zero is for different material, so a board's heightmap
+    // no longer fits once it has been set.
+    let new_origin = matches!(a, Action::ZeroXy | Action::FlatZeroZ | Action::FlatTouchOff);
     let command = match a {
         Action::Jog { x, y, z, feed } => {
             if ![x, y, z, feed].iter().all(|v| v.is_finite()) || x.abs().max(y.abs()) > 100.0 || z.abs() > 10.0 {
@@ -854,7 +884,17 @@ async fn machine_action(State(app): State<App>, Json(a): Json<Action>) -> Api<Js
             // Re-zero where the heightmap was zeroed, so it still applies.
             at: d.heightmap.as_ref().map(|h| h.grid.visit(0).1),
             params: probe_params(&s),
+            plate: 0.0,
         },
+        Action::FlatZeroZ => line("G10 L20 P1 Z0".into()),
+        // Always where the bit is now: there is nowhere it could safely go.
+        Action::FlatTouchOff => {
+            Command::TouchOff { at: None, params: probe_params(&s), plate: d.flat.settings.plate }
+        }
+        Action::FlatRun { op } => {
+            let (name, lines) = flat_api::build_program(&d, &op)?;
+            Command::Run { id: format!("{}{op}", flat_api::RUN), name, lines }
+        }
         Action::Run { op, compensate } => {
             let (name, lines) = build_program(&d, &op, compensate)?;
             Command::Run { id: run_key(&s, &op), name, lines }
@@ -873,7 +913,9 @@ async fn machine_action(State(app): State<App>, Json(a): Json<Action>) -> Api<Js
         Action::Resume => Command::Realtime(b'~'),
         Action::Abort => Command::Abort,
         Action::Reset => Command::Reset,
-        Action::Connect { .. } | Action::Disconnect | Action::ClearRuns => unreachable!("handled above"),
+        Action::Connect { .. } | Action::Disconnect | Action::ClearRuns | Action::FlatClearRuns => {
+            unreachable!("handled above")
+        }
     };
     // Moving XY zero or starting a new probe makes the old heightmap wrong.
     let stale_map = matches!(command, Command::Probe { .. }) || new_origin;

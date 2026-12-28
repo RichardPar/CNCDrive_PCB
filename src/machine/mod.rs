@@ -192,7 +192,8 @@ pub enum Command {
     Run { id: String, name: String, lines: Vec<String> },
     Probe { grid: Grid, params: ProbeParams },
     /// Set work Z zero on the board surface at `at` (or in place).
-    TouchOff { at: Option<[f64; 2]>, params: ProbeParams },
+    /// `plate` is the thickness of a touch plate resting on that surface.
+    TouchOff { at: Option<[f64; 2]>, params: ProbeParams, plate: f64 },
     Abort,
     /// Put work zero back where it was before the connection ended.
     Restore,
@@ -211,8 +212,9 @@ enum Step {
     /// Decide the height of the spot from its readings, probing again if they
     /// disagree, and store it under this index of the heightmap.
     Settle(Option<usize>, ProbeParams),
-    /// Make the last trigger height work Z zero.
-    ZeroZ,
+    /// Make the surface under a touch plate this thick, found by the last
+    /// probe, work Z zero.
+    ZeroZ(f64),
 }
 
 enum Task {
@@ -517,13 +519,13 @@ impl Worker {
                     map: Some((grid, vec![0.0; grid.points()], None)),
                 });
             }
-            Command::TouchOff { at, params } => {
+            Command::TouchOff { at, params, plate } => {
                 if self.task.is_some() {
                     return Ok(());
                 }
                 self.begin("zero", String::new(), "Finding Z zero".into(), 1);
                 self.task = Some(Task::Script {
-                    steps: touch_off_script(at, None, params),
+                    steps: touch_off_script(at, None, params, plate),
                     waiting: false,
                     samples: Vec::new(),
                     contact: None,
@@ -697,8 +699,8 @@ impl Worker {
                             }
                             continue;
                         }
-                        Step::ZeroZ => match *contact {
-                            Some(z) => format!("G10 L2 P1 Z{}", num(z)),
+                        Step::ZeroZ(plate) => match *contact {
+                            Some(z) => format!("G10 L2 P1 Z{}", num(z - plate)),
                             None => {
                                 failure = Some("probe returned no position".into());
                                 break;
@@ -959,7 +961,7 @@ fn measure(first: String, index: Option<usize>, p: ProbeParams) -> impl Iterator
     [Step::Probe(first)].into_iter().chain(again(p)).chain([Step::Settle(index, p)])
 }
 
-fn touch_off_script(at: Option<[f64; 2]>, index: Option<usize>, p: ProbeParams) -> VecDeque<Step> {
+fn touch_off_script(at: Option<[f64; 2]>, index: Option<usize>, p: ProbeParams, plate: f64) -> VecDeque<Step> {
     let mut steps = VecDeque::from([
         Step::Send("G21 G90 G94 G54".into()),
         Step::Send("G92.1".into()),
@@ -970,8 +972,9 @@ fn touch_off_script(at: Option<[f64; 2]>, index: Option<usize>, p: ProbeParams) 
     }
     steps.extend(measure(format!("G91 G38.2 Z-{} F{}", num(p.first_reach()), num(p.feed)), index, p));
     steps.push_back(Step::Send("G90".into()));
-    steps.push_back(Step::ZeroZ);
-    steps.push_back(Step::Send(format!("G0 Z{}", num(p.clearance))));
+    steps.push_back(Step::ZeroZ(plate));
+    // Clear of the plate as well as the surface it stands on.
+    steps.push_back(Step::Send(format!("G0 Z{}", num(plate + p.clearance))));
     steps
 }
 
@@ -979,7 +982,7 @@ fn touch_off_script(at: Option<[f64; 2]>, index: Option<usize>, p: ProbeParams) 
 fn probe_script(grid: &Grid, p: ProbeParams) -> VecDeque<Step> {
     // The zeroing probe is also the first grid point.
     let (first, at) = grid.visit(0);
-    let mut steps = touch_off_script(Some(at), Some(first), p);
+    let mut steps = touch_off_script(Some(at), Some(first), p, 0.0);
     for i in 1..grid.points() {
         let (index, [x, y]) = grid.visit(i);
         steps.push_back(Step::Send(format!("G90 G0 X{} Y{}", num(x), num(y))));
@@ -1275,7 +1278,7 @@ mod tests {
     fn missed_probe_stops_with_an_alarm() {
         let m = connect();
         // 8 mm above the board: out of reach of the first probe.
-        m.request(Command::TouchOff { at: None, params: PARAMS }).unwrap();
+        m.request(Command::TouchOff { at: None, params: PARAMS, plate: 0.0 }).unwrap();
         wait(&m, |s| s.alarm.as_ref().is_some_and(|a| a.starts_with("ALARM 5")));
         wait(&m, |s| s.state == "Alarm" && s.task.is_none());
         // Reset leaves it locked; unlock clears the alarm.
@@ -1285,6 +1288,26 @@ mod tests {
         assert_eq!(m.status.lock().unwrap().state, "Alarm");
         m.request(Command::Line("$X".into())).unwrap();
         wait(&m, |s| s.state == "Idle" && s.alarm.is_none());
+    }
+
+    #[test]
+    fn a_touch_plate_is_taken_off_and_the_head_stays_put() {
+        let m = connect();
+        m.request(Command::Line("$J=G91 G21 X12 Y7 Z-6 F2000".into())).unwrap();
+        wait(&m, |s| s.state == "Idle" && s.mpos[2] < -5.99);
+        let touch = |plate| {
+            m.request(Command::TouchOff { at: None, params: PARAMS, plate }).unwrap();
+            wait(&m, |s| s.task.as_ref().is_some_and(|t| t.kind == "zero"));
+            wait(&m, |s| s.task.is_none() && s.state == "Idle");
+            thread::sleep(Duration::from_millis(300));
+            m.status.lock().unwrap().clone()
+        };
+        let bare = touch(0.0);
+        let plated = touch(2.0);
+        // Both end the clearance above the plate, which is 2 mm higher.
+        assert!((bare.wpos[2] - PARAMS.clearance).abs() < 0.01, "{:?}", bare.wpos);
+        assert!((plated.wpos[2] - PARAMS.clearance - 2.0).abs() < 0.01, "{:?}", plated.wpos);
+        assert!((plated.mpos[0] - 12.0).abs() < 1e-3 && (plated.mpos[1] - 7.0).abs() < 1e-3);
     }
 
     #[test]
