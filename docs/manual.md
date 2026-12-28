@@ -1,14 +1,20 @@
 # CNCDrive user manual
 
-CNCDrive mills a printed circuit board on a GRBL 1.1 machine from a web page. This manual
-takes you from a KiCad design to a finished board. For installing the program, see the
+CNCDrive runs a GRBL 1.1 machine from a web page. It has two modes, chosen on the first
+page: **PCB**, which takes you from a KiCad design to a finished board, and **Flat**, which
+cuts shapes from an SVG drawing into sheet material. For installing the program, see the
 [README](../README.md#getting-started).
+
+![The first page](screenshots/home.png)
+
+The CNCDrive logo at the top of either mode takes you back to the first page.
 
 - [Before you start](#before-you-start)
 - [The screen](#the-screen)
 - [Milling a board](#milling-a-board)
 - [Changing bits](#changing-bits)
 - [Double-sided boards](#double-sided-boards)
+- [Flat milling](#flat-milling)
 - [When something goes wrong](#when-something-goes-wrong)
 - [Settings and profiles](#settings-and-profiles)
 
@@ -207,6 +213,109 @@ surface, allowing for the heightmap at that spot.
 4. Turn the board over left-to-right onto the pins. **Keep XY zero.**
 5. Choose the other side, probe again and isolate it.
 6. Cut the board out last: it cannot be turned over afterwards.
+
+## Flat milling
+
+![The layers of the example drawing](screenshots/flat-layers.png)
+
+Choose **Flat** on the first page. The five tabs on the left are used in order; the machine
+controls on the right are the same as for a board. `docs/examples/sign.svg` is a small name
+plate with one layer for each kind of cut, for 6 mm material.
+
+**Flat milling has been run on the simulator only.** Make your first job in the air, with Z
+zero set well above the material.
+
+### Draw it
+
+Put the shapes that are to be cut the same way on one layer (Inkscape) or in one top-level
+group (other programs). A drawing with neither is split by colour.
+
+- Set the page size in millimetres, so that the size is read correctly.
+- Convert text to paths (Inkscape: **Path → Object to Path**) and unlink clones.
+- Profiles and pockets need closed shapes. A shape inside another is a hole in it, or an
+  island left standing in a pocket.
+- Holes to be drilled are circles.
+
+### 1. Stock
+
+Give the material's width and height, and say what Z zero is set on:
+
+- **The spoilboard** (for wood and boards): you probe the top of the material afterwards, so
+  the thickness is measured for you.
+- **Top of material** (for sheet metal, or a flat piece of known thickness): give the
+  thickness.
+
+**Cut through by** is how far a cut right through goes into the spoilboard. **Touch plate
+thickness** is for material that does not conduct: stand a metal plate under the bit when
+probing and give its thickness. Leave it at 0 when the bit can touch the metal itself.
+
+X0 Y0 is the lower-left corner of the material.
+
+### 2. Design
+
+Drop in the SVG and **check the size shown** against what you drew. Set where the shapes go
+with **From left edge** and **From front edge**, and turn them if needed.
+
+### 3. Layers
+
+For each layer choose the **Cut**:
+
+| Cut | What it does | Tool |
+| --- | --- | --- |
+| Cut out (outside the line) | the part keeps its drawn size | end mill |
+| Cut inside the line | the opening keeps its drawn size | end mill |
+| Cut on the line | the middle of the tool follows the line | end mill or V bit |
+| Pocket | clears everything inside the shapes | end mill |
+| Engrave | follows the line, shallow | V bit or end mill |
+| Drill circles | a hole at each circle; an end mill bores circles larger than itself | drill or end mill |
+| Ignore | nothing | |
+
+Then the tool, the **Depth** (or **Right through**), the **Depth per pass**, the **Stepover**
+for a pocket, and **Holding tabs** for a profile. Tabs are left only when the cut goes right
+through.
+
+Each bit in the **Tool list** carries its own feed, plunge and spindle speed. Open it and
+set them for your material: the starting values are meant for circuit boards.
+
+The choices are remembered by layer name, so a changed drawing can be loaded again.
+
+### 4. Paths
+
+Press **Generate toolpaths**, look at them on the drawing and read any warnings. Generate
+again after changing anything. They are listed in the order to run: engraving, holes,
+pockets, inside cuts, then outside cuts.
+
+### 5. Zero, probe and mill
+
+![Ready to mill](screenshots/flat.png)
+
+Clamp the material, connect, jog to its lower-left corner and press **Set XY zero**.
+
+**Wood, with zero on the spoilboard.** Planks are often warped, and two touches are enough:
+
+1. Put the bit over bare spoilboard, within 3 mm, with the touch plate under it, and press
+   **Probe Z zero**.
+2. **Lift Z well clear** before moving: the bit ends just above the spoilboard, below the top
+   of the material.
+3. Jog over the **highest point** of the plank, come down to within 3 mm, place the plate and
+   press **Probe material top**.
+
+The measured height becomes the thickness. Passes start from the highest point, and cuts
+right through stop just below the spoilboard surface. Pockets and engraving are also
+measured from the highest point, so they are shallower where the plank is lower.
+
+**Thin aluminium and other metal sheet.** Choose **Top of material** on the Stock tab, leave
+the touch plate at 0 and clip the probe leads to the bit and the metal. **Probe levels**
+touches the sheet at a grid of points over the drawing, and the cuts follow it. After a bit
+change, **Probe Z zero** goes back to the first point, so the levels still apply.
+
+**Any other flat material.** Choose **Top of material** and press **Probe Z zero** with the
+bit where you want zero, or **Set Z zero here**.
+
+Then, on **5 · Milling**, fit the bit named on each job and press **Run**. After a bit change
+set Z zero again; the XY zero stays. With zero on the spoilboard that is step 1 only, on
+bare spoilboard: the thickness already measured still holds. **New piece** clears the Done
+marks.
 
 ## When something goes wrong
 

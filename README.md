@@ -5,7 +5,7 @@
 <h1 align="center">CNCDrive</h1>
 
 <p align="center">
-  Mill printed circuit boards on a small GRBL machine, from a web page.<br>
+  Mill circuit boards and flat parts on a small GRBL machine, from a web page.<br>
   <strong>Not for commercial use</strong> – see <a href="#licence">Licence</a>.
 </p>
 
@@ -29,7 +29,31 @@ CNCDrive puts the whole job on one web page: load the design files, set the blan
 it, then isolate, drill and cut out. It won't stop you snapping a drill, but it does cut
 down the dog work.
 
-## Features
+## Two ways to mill
+
+![The first page: PCB or Flat](docs/screenshots/home.png)
+
+- **PCB**: Gerber and drill files to an isolated, drilled and cut-out board.
+- **Flat**: SVG layers to cut-outs, pockets, engraving and holes in wood, plastic or metal
+  sheet.
+
+## Flat milling
+
+![Flat milling of the example name plate](docs/screenshots/flat.png)
+
+- Loads an SVG and takes its named layers or top-level groups (or colours, if it has
+  neither).
+- Gives each layer a cut (outside, inside or on the line, pocket, engrave, drill), a tool,
+  a depth, a depth per pass and, for profiles, holding tabs.
+- **Wood that is not flat:** zero on the spoilboard, probe the highest point of the plank,
+  and cuts right through stop just below the spoilboard surface.
+- **Thin metal sheet:** probes a grid with the bit itself and follows the surface.
+- Allows for a touch plate on material that does not conduct.
+
+Try it with [docs/examples/sign.svg](docs/examples/sign.svg). It has been run on the
+simulator only, not yet on a real machine.
+
+## PCB features
 
 - Probes quickly, lifting only **Lift between points** (1 mm) above the last contact.
   Raise it for a badly warped board.
@@ -164,8 +188,10 @@ it, or your key.
 **[User manual](docs/manual.md)**: from a KiCad design to a finished board, including bit
 changes, double-sided boards and what to do when something goes wrong.
 
-In short: set up the **Board**, load the **Files**, pick the **Tools**, **Probe** the
-surface, generate the **Paths**, then run each job under **Milling**.
+In short, for a board: set up the **Board**, load the **Files**, pick the **Tools**,
+**Probe** the surface, generate the **Paths**, then run each job under **Milling**. For a
+flat part: set the **Stock**, load the **Design**, say what each of the **Layers** does,
+generate the **Paths** and run them under **Milling**.
 
 ## Safety
 
@@ -182,6 +208,10 @@ surface, generate the **Paths**, then run each job under **Milling**.
 - Gerber aperture blocks (`%AB`) and aperture transforms (`%LM/LR/LS`) are rejected.
 - Routed arcs in drill files are not supported.
 - Without pin holes there is no alignment between the two sides.
+- Flat: text, pictures and clones in an SVG are skipped (convert text to paths); clipping
+  and masks are ignored; one drawing at a time.
+- Flat on wood: pockets and engraving are measured from the highest point, so low spots are
+  cut shallower.
 - Loaded files and the heightmap last as long as the server runs (the heightmap can be
   exported).
 
@@ -193,6 +223,7 @@ surface, generate the **Paths**, then run each job under **Milling**.
 | `src/geom.rs` | polygon union and offsetting |
 | `src/project.rs` | settings, placement, auto-cutout |
 | `src/cam.rs` | isolation, clearing, drilling, cutout |
+| `src/flat/` | SVG import and flat toolpaths |
 | `src/gcode.rs`, `src/heightmap.rs` | G-code and surface compensation |
 | `src/machine/` | GRBL controller, simulator, USB serial, saved position |
 | `src/store.rs`, `src/camera.rs` | settings and tools, webcam |
