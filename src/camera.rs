@@ -1,4 +1,5 @@
-//! Webcam pictures from a UVC camera (nearly every USB webcam), through V4L2.
+//! Webcam pictures: from a UVC camera (nearly every USB webcam) through V4L2 on
+//! Linux, and from any camera through Media Foundation on Windows.
 //!
 //! The camera is only running while somebody is asking for pictures.
 
@@ -31,7 +32,7 @@ pub struct Camera(Arc<(Mutex<State>, Condvar)>);
 impl Camera {
     /// The first webcam attached, if any.
     pub fn detect() -> Option<Info> {
-        v4l2::detect()
+        backend::detect()
     }
 
     /// A picture newer than the one numbered `after`. Blocks briefly.
@@ -40,7 +41,7 @@ impl Camera {
         let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
         s.wanted = Some(Instant::now());
         if !s.running {
-            let info = v4l2::detect().ok_or("no webcam detected")?;
+            let info = backend::detect().ok_or("no webcam detected")?;
             s.running = true;
             s.error = None;
             let shared = self.clone();
@@ -65,7 +66,7 @@ impl Camera {
 
     fn capture(&self, path: &str) {
         let (lock, news) = &*self.0;
-        let result = v4l2::stream(path, |jpeg| {
+        let result = backend::stream(path, |jpeg| {
             let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
             s.frame = (s.frame.0 + 1, Arc::new(jpeg));
             news.notify_all();
@@ -80,8 +81,227 @@ impl Camera {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-mod v4l2 {
+/// A JPEG from a YUYV frame, for cameras that do not send JPEG themselves.
+#[cfg(any(target_os = "linux", windows))]
+fn encode_yuyv(data: &[u8], width: usize, height: usize, stride: usize) -> Option<Vec<u8>> {
+    let stride = stride.max(width * 2);
+    if width == 0 || height == 0 || width > 4096 || height > 4096 || data.len() < stride * (height - 1) + width * 2 {
+        return None;
+    }
+    let mut ycbcr = Vec::with_capacity(width * height * 3);
+    for row in data.chunks(stride).take(height) {
+        for pair in row[..width * 2].as_chunks::<4>().0 {
+            ycbcr.extend([pair[0], pair[1], pair[3], pair[2], pair[1], pair[3]]);
+        }
+    }
+    let mut out = Vec::new();
+    jpeg_encoder::Encoder::new(&mut out, 75)
+        .encode(&ycbcr, width as u16, height as u16, jpeg_encoder::ColorType::Ycbcr)
+        .ok()?;
+    Some(out)
+}
+
+#[cfg(windows)]
+mod backend {
+    use super::{Info, encode_yuyv};
+    use std::io;
+    use std::time::{Duration, Instant};
+    use windows::Win32::Media::MediaFoundation::*;
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize};
+    use windows::core::{GUID, PWSTR, Result};
+
+    const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+
+    fn failed(why: &str) -> windows::core::Error {
+        windows::core::Error::new(windows::core::HRESULT(0x8000_4005_u32 as i32), why)
+    }
+
+    /// COM and Media Foundation, started for this thread. Declare it before
+    /// anything that uses them, so that it is dropped after.
+    struct Session;
+
+    impl Session {
+        fn start() -> Result<Session> {
+            // SAFETY: each successful start is matched in `drop`.
+            unsafe {
+                CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+                if let Err(e) = MFStartup(MF_VERSION, MFSTARTUP_LITE) {
+                    CoUninitialize();
+                    return Err(e);
+                }
+            }
+            Ok(Session)
+        }
+    }
+
+    impl Drop for Session {
+        fn drop(&mut self) {
+            // SAFETY: matches `start`.
+            unsafe {
+                let _ = MFShutdown();
+                CoUninitialize();
+            }
+        }
+    }
+
+    fn attributes(key: &GUID, set: impl FnOnce(&IMFAttributes, &GUID) -> Result<()>) -> Result<IMFAttributes> {
+        let mut made = None;
+        // SAFETY: a valid place for the new object.
+        unsafe { MFCreateAttributes(&mut made, 1)? };
+        let made = made.ok_or_else(|| failed("Windows made no settings object"))?;
+        set(&made, key)?;
+        Ok(made)
+    }
+
+    fn devices() -> Result<Vec<IMFActivate>> {
+        let wanted = attributes(&MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, |a, key| {
+            // SAFETY: both are GUIDs that live as long as the program.
+            unsafe { a.SetGUID(key, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID) }
+        })?;
+        let (mut list, mut count) = (std::ptr::null_mut(), 0);
+        // SAFETY: the call fills in an array of `count` objects which are then
+        // ours: each is moved out once, and the array freed.
+        unsafe {
+            MFEnumDeviceSources(&wanted, &mut list, &mut count)?;
+            let found = (0..count as usize).filter_map(|i| std::ptr::read(list.add(i))).collect();
+            CoTaskMemFree(Some(list.cast_const().cast()));
+            Ok(found)
+        }
+    }
+
+    fn text(device: &IMFActivate, key: &GUID) -> Option<String> {
+        let (mut value, mut len) = (PWSTR::null(), 0);
+        // SAFETY: on success `value` is a terminated string that we must free.
+        unsafe {
+            device.GetAllocatedString(key, &mut value, &mut len).ok()?;
+            let text = value.to_string().ok();
+            CoTaskMemFree(Some(value.0.cast_const().cast()));
+            text
+        }
+    }
+
+    fn cameras() -> Result<Vec<Info>> {
+        let _session = Session::start()?;
+        Ok(devices()?
+            .iter()
+            .filter_map(|d| {
+                Some(Info {
+                    path: text(d, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK)?,
+                    name: text(d, &MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME)?,
+                })
+            })
+            .collect())
+    }
+
+    /// The first camera. What was found is said in the program's window, which
+    /// is all there is to go on when no picture appears.
+    fn find() -> Option<Info> {
+        match cameras() {
+            Ok(found) => {
+                let first = found.into_iter().next();
+                match &first {
+                    Some(info) => eprintln!("webcam: {}", info.name),
+                    None => eprintln!("webcam: none found"),
+                }
+                first
+            }
+            Err(e) => {
+                eprintln!("webcam: {e}");
+                None
+            }
+        }
+    }
+
+    pub fn detect() -> Option<Info> {
+        // On a thread of its own, so that COM starts out unused.
+        std::thread::spawn(find).join().ok().flatten()
+    }
+
+    /// Capture until `deliver` returns false.
+    pub fn stream(path: &str, mut deliver: impl FnMut(Vec<u8>) -> bool) -> io::Result<()> {
+        let _session = Session::start().map_err(io::Error::other)?;
+        let device = devices()
+            .map_err(io::Error::other)?
+            .into_iter()
+            .find(|d| text(d, &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK).as_deref() == Some(path))
+            .ok_or_else(|| io::Error::other("the camera has gone"))?;
+        // SAFETY: `device` is a video capture device.
+        let source: IMFMediaSource = unsafe { device.ActivateObject() }.map_err(io::Error::other)?;
+        let result = capture(&source, &mut deliver);
+        // SAFETY: nothing uses the source after this.
+        let _ = unsafe { source.Shutdown() };
+        result.map_err(io::Error::other)
+    }
+
+    fn capture(source: &IMFMediaSource, deliver: &mut impl FnMut(Vec<u8>) -> bool) -> Result<()> {
+        // Lets the reader turn whatever the camera sends into YUY2.
+        let processing = attributes(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, |a, key| {
+            // SAFETY: a GUID that lives as long as the program.
+            unsafe { a.SetUINT32(key, 1) }
+        })?;
+        // SAFETY: calls on live COM objects, with pointers to locals.
+        unsafe {
+            let reader = MFCreateSourceReaderFromMediaSource(source, &processing)?;
+            // The size nearest 640 x 480, in JPEG for preference.
+            let (native, jpeg, size) = (0..)
+                .map_while(|i| reader.GetNativeMediaType(VIDEO, i).ok())
+                .filter_map(|t| {
+                    let jpeg = t.GetGUID(&MF_MT_SUBTYPE).ok()? == MFVideoFormat_MJPG;
+                    let size = t.GetUINT64(&MF_MT_FRAME_SIZE).ok()?;
+                    Some((t, jpeg, size))
+                })
+                .min_by_key(|&(_, jpeg, size)| {
+                    let (w, h) = ((size >> 32) as u32, size as u32);
+                    (!jpeg, w.abs_diff(640) + h.abs_diff(480))
+                })
+                .ok_or_else(|| failed("the camera offers no picture format"))?;
+            reader.SetCurrentMediaType(VIDEO, None, &native)?;
+            if !jpeg {
+                let wanted = MFCreateMediaType()?;
+                wanted.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+                wanted.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_YUY2)?;
+                wanted.SetUINT64(&MF_MT_FRAME_SIZE, size)?;
+                reader.SetCurrentMediaType(VIDEO, None, &wanted)?;
+            }
+            let current = reader.GetCurrentMediaType(VIDEO)?;
+            let size = current.GetUINT64(&MF_MT_FRAME_SIZE)?;
+            let (width, height) = ((size >> 32) as usize, (size & 0xffff_ffff) as usize);
+            let stride = current.GetUINT32(&MF_MT_DEFAULT_STRIDE).map_or(width * 2, |s| (s as i32).unsigned_abs() as usize);
+
+            let mut last = Instant::now();
+            loop {
+                let (mut flags, mut sample) = (0, None);
+                reader.ReadSample(VIDEO, 0, None, Some(&mut flags), None, Some(&mut sample))?;
+                let ended = (MF_SOURCE_READERF_ERROR.0 | MF_SOURCE_READERF_ENDOFSTREAM.0) as u32;
+                if flags & ended != 0 || last.elapsed() > Duration::from_secs(3) {
+                    return Err(failed("the camera stopped sending pictures"));
+                }
+                // A tick without a picture.
+                let Some(sample) = sample else { continue };
+                last = Instant::now();
+                let buffer = sample.ConvertToContiguousBuffer()?;
+                let (mut at, mut len) = (std::ptr::null_mut(), 0);
+                buffer.Lock(&mut at, None, Some(&mut len))?;
+                // The bytes are ours to read until `Unlock`.
+                let data = std::slice::from_raw_parts(at, len as usize);
+                let picture = if jpeg {
+                    data.starts_with(&[0xff, 0xd8]).then(|| data.to_vec())
+                } else {
+                    encode_yuyv(data, width, height, stride)
+                };
+                buffer.Unlock()?;
+                if let Some(picture) = picture
+                    && !deliver(picture)
+                {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+mod backend {
     pub fn detect() -> Option<super::Info> {
         None
     }
@@ -92,8 +312,8 @@ mod v4l2 {
 
 /// The handful of V4L2 calls needed, for 64-bit Linux.
 #[cfg(target_os = "linux")]
-mod v4l2 {
-    use super::Info;
+mod backend {
+    use super::{Info, encode_yuyv};
     use std::fs::{File, OpenOptions};
     use std::io;
     use std::os::fd::AsRawFd;
@@ -316,24 +536,6 @@ mod v4l2 {
         // Closing the file also stops the stream.
         ioctl(&file, request::<i32>(WRITE, 19), &mut kind)
     }
-
-    pub(super) fn encode_yuyv(data: &[u8], width: usize, height: usize, stride: usize) -> Option<Vec<u8>> {
-        let stride = stride.max(width * 2);
-        if width == 0 || height == 0 || width > 4096 || height > 4096 || data.len() < stride * (height - 1) + width * 2 {
-            return None;
-        }
-        let mut ycbcr = Vec::with_capacity(width * height * 3);
-        for row in data.chunks(stride).take(height) {
-            for pair in row[..width * 2].as_chunks::<4>().0 {
-                ycbcr.extend([pair[0], pair[1], pair[3], pair[2], pair[1], pair[3]]);
-            }
-        }
-        let mut out = Vec::new();
-        jpeg_encoder::Encoder::new(&mut out, 75)
-            .encode(&ycbcr, width as u16, height as u16, jpeg_encoder::ColorType::Ycbcr)
-            .ok()?;
-        Some(out)
-    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -341,8 +543,8 @@ mod tests {
     #[test]
     fn encodes_uncompressed_frames() {
         let yuyv = vec![128u8; 64 * 32 * 2];
-        let jpeg = super::v4l2::encode_yuyv(&yuyv, 64, 32, 128).unwrap();
+        let jpeg = super::encode_yuyv(&yuyv, 64, 32, 128).unwrap();
         assert!(jpeg.starts_with(&[0xff, 0xd8]) && jpeg.ends_with(&[0xff, 0xd9]));
-        assert!(super::v4l2::encode_yuyv(&yuyv[..100], 64, 32, 128).is_none());
+        assert!(super::encode_yuyv(&yuyv[..100], 64, 32, 128).is_none());
     }
 }

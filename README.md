@@ -173,7 +173,11 @@ from the [releases page](https://github.com/RichardPar/CNCDrive_PCB/releases) an
 
 Open a Command Prompt in that folder, run `cncdrive.exe`, open `http://127.0.0.1:8087/`, and stop it with
 Ctrl-C rather than by closing the window. The machine appears as a `COM` port, and may need the CH340 USB driver. Settings are
-kept in `%APPDATA%\cncdrive`. There is no webcam view.
+kept in `%APPDATA%\cncdrive`.
+
+A webcam is shown if one is found. This has not yet been tried on a Windows machine. Windows must allow it under **Settings → Privacy → Camera**, for desktop apps. The
+**N** editions of Windows need Microsoft's Media Feature Pack, without which the program will
+not start.
 
 ## Running on an ARM board
 
