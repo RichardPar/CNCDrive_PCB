@@ -96,8 +96,8 @@ async fn state(State(app): State<App>) -> Api<Json<Value>> {
         (Some((name, model)), _) => {
             let placed = solid.clone();
             let value = tokio::task::spawn_blocking(move || {
-                let (surface, size) = cam::preview(&model, &placed);
-                json!({ "name": name, "size": size, "warnings": model.warnings, "surface": surface })
+                let (surface, size, mesh) = cam::preview(&model, &placed);
+                json!({ "name": name, "size": size, "warnings": model.warnings, "surface": surface, "mesh": mesh })
             })
             .await
             .map_err(|_| "the model could not be drawn")?;

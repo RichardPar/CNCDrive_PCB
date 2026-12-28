@@ -15,6 +15,9 @@ pub enum Direction {
     Y,
     /// Along X, then again along Y.
     Both,
+    /// Around the outlines of the shapes, from the cleared floor upwards. For
+    /// an end mill; roughing then finishes the floor.
+    Around,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

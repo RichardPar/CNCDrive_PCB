@@ -174,6 +174,11 @@ struct Saved {
 const MAX_MACHINES: usize = 20;
 const FIRST_MACHINE: &str = "Genmitsu Prover";
 
+/// Machines that can be added with their published sizes: name, then travel in
+/// X, Y and Z.
+pub const PRESETS: [(&str, [f64; 3]); 2] =
+    [(FIRST_MACHINE, [300.0, 180.0, 45.0]), ("FoxAlien Vasto XL", [600.0, 600.0, 100.0])];
+
 /// One CNC machine: its name and size.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MachineProfile {
@@ -377,6 +382,23 @@ impl Store {
         self.saved.machine = name.into();
         self.write();
         self.problem.clone().map_or(Ok(()), Err)
+    }
+
+    /// Add a preset machine and change to it. One already listed under that name
+    /// is only chosen, so that changes made to it are kept.
+    pub fn add_preset(&mut self, name: &str, current: Settings) -> Result<Settings, String> {
+        let &(name, [travel_x, travel_y, travel_z]) =
+            PRESETS.iter().find(|p| p.0 == name).ok_or("no such preset")?;
+        if !self.machines().any(|n| n == name) {
+            if self.saved.machines.len() >= MAX_MACHINES {
+                return Err("too many machines; delete one first".into());
+            }
+            let toolchange_z = usual_lift();
+            let (bed_width, bed_height) = (0.0, 0.0);
+            let name = name.into();
+            self.saved.machines.push(MachineProfile { name, travel_x, travel_y, travel_z, bed_width, bed_height, toolchange_z });
+        }
+        self.select_machine(name, current)
     }
 
     pub fn rename_machine(&mut self, name: &str) -> Result<(), String> {
@@ -660,6 +682,21 @@ mod tests {
         assert!(again.delete_machine(again.last()).is_err());
         assert_eq!(Store::open(Some(d.clone())).machines().collect::<Vec<_>>(), ["Big one"]);
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_preset_is_added_once_and_keeps_later_changes() {
+        let mut store = Store::open(None);
+        let vasto = store.add_preset("FoxAlien Vasto XL", store.last()).unwrap();
+        assert_eq!((vasto.travel_x, vasto.travel_y, vasto.travel_z), (600.0, 600.0, 100.0));
+        assert!(vasto.validate().is_ok());
+        assert_eq!(store.machine(), "FoxAlien Vasto XL");
+        store.remember(&Settings { travel_z: 90.0, ..vasto });
+        let small = store.add_preset(FIRST_MACHINE, store.last()).unwrap();
+        assert_eq!(small.travel_x, 300.0);
+        assert_eq!(store.add_preset("FoxAlien Vasto XL", small).unwrap().travel_z, 90.0);
+        assert_eq!(store.machines().count(), 2);
+        assert!(store.add_preset("Nothing", store.last()).is_err());
     }
 
     #[test]

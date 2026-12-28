@@ -292,8 +292,9 @@ X0 Y0 is the lower-left corner of the material.
 Drop in the drawing and **check the size shown** against what you drew. To make it bigger or
 smaller, give a **Scale %**, or the **Width** or **Height** wanted. Turn it with the
 **⟲ Rotate** and **⟳ Rotate** buttons, or type any angle in **Rotation**. **As drawn** goes
-back to the original, as does loading a drawing again. Set where the shapes go with **From
-left edge** and **From front edge**.
+back to the original, as does loading a drawing again. Set where the shapes go by
+dragging them on the view, or with **From left edge** and **From front edge**. Dragging works
+on this tab only; the middle mouse button always moves the view.
 
 ### 3. Layers
 
@@ -382,9 +383,10 @@ program instead.
 
 - **Which way up:** turn the model until the side that matters faces up.
 - **Size:** width, depth and height change together.
-- **Place in the block:** the distance from the left and front edges, how far the model's top
-  is below the block's top, and how much to **keep underneath**. That floor holds the part in
-  the block; cut it free by hand afterwards. Leave at least a bit's width beside the model.
+- **Place in the block:** drag the model on the **Top** view, or type the distance from the
+  left and front edges. Give how far the model's top is below the block's top, and how much to
+  **keep underneath**. That floor holds the part in the block; cut it free by hand afterwards.
+  Leave at least a bit's width beside the model.
 
 ### 3. Cutting
 
@@ -396,6 +398,13 @@ spindle speed and **cutting length**.
 - **Finishing** follows the surface in passes a **Stepover** apart. A ball nose gives smooth
   slopes and curves; an end mill gives sharp feet to upright walls. A smaller stepover is
   smoother and takes longer.
+
+For raised lettering and other flat-topped shapes with upright walls, set **Passes run** to
+**Around shapes** and use an end mill for both (the same bit will do). Roughing then clears the
+background to full depth, and the finishing pass follows each outline from that floor, twice:
+a little way off, then on the line. Slopes are followed upwards in levels, **Step up slopes**
+apart. The edges come out as smooth as the model's own, with far less travel than passes over
+the whole surface.
 
 Either can be left as **none**.
 
@@ -584,6 +593,11 @@ At the top of the right-hand column, **Machine** opens to show its name, the **T
 Y and Z (how far the tool can move), the **Bed** width and depth, and the **Tool change lift**.
 The travel limits what may be run;
 the bed is only drawn, centred under the travel.
+
+**Add a preset** adds a known machine with its published travel and chooses it: the Genmitsu
+Prover (300 × 180 × 45 mm) or the FoxAlien Vasto XL (600 × 600 × 100 mm). It is offered only
+for those not already in the list. Check the travel against your own machine before relying
+on it. The Vasto XL preset has not been tried on a real one.
 
 **New…** adds a machine, starting with the sizes on screen, and changes you then make belong
 to the machine chosen. The one used last is chosen again at the next start. Changing machine

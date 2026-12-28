@@ -114,7 +114,8 @@ const machineProfileAction = guard(async (action, name) => {
  *  are kept with the chosen machine. */
 function machineProfile() {
   const s = state.settings;
-  const { names, active } = state.machines;
+  const { names, active, presets } = state.machines;
+  const unused = presets.filter((n) => !names.includes(n));
   const ask = (action, question, offered) => {
     const name = prompt(question, offered)?.trim();
     if (name) machineProfileAction(action, name);
@@ -140,6 +141,8 @@ function machineProfile() {
         disabled: names.length < 2,
         onclick: () => confirm(`Delete the machine “${active}”?`) && machineProfileAction('delete'),
       }, 'Delete')),
+    unused.length > 0 && select('Add a preset', '', [['', 'Choose…'], ...unused.map((n) => [n, n])],
+      (name) => name && machineProfileAction('preset', name)),
     number('Travel X mm', 'travel_x', 1),
     number('Travel Y mm', 'travel_y', 1),
     number('Travel Z mm', 'travel_z', 1),
@@ -593,11 +596,57 @@ function drawTable(dpr, fill, edge) {
   return px;
 }
 
+/** How far the drawing has been carried by a drag not yet saved. */
+let carried = [0, 0];
+
+/**
+ * Drag the drawing about on the work, for a page's pick functions. `box` is
+ * what can be taken hold of, [left, front, right, back] in mm, or null when
+ * nothing can be moved; `drop` saves the distance it was moved.
+ */
+function draggable(box, drop, limit = (moved) => moved) {
+  let from = null;
+  let saving = false;
+  const over = ([x, y]) => {
+    const b = !saving && box();
+    return !!b && x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3];
+  };
+  return {
+    canGrab: over,
+    pickStart(at) {
+      if (!over(at)) return false;
+      from = at;
+      return true;
+    },
+    pickMove(at) {
+      // A click that wobbles is not a move.
+      const moved = [at[0] - from[0], at[1] - from[1]];
+      carried = Math.hypot(...moved) * cam.scale < 3 ? [0, 0] : limit(moved);
+      draw();
+    },
+    async pickEnd() {
+      from = null;
+      if (!carried[0] && !carried[1]) return;
+      saving = true;
+      // The drawing stays where it was let go until the saved place arrives.
+      try { await drop(carried); } finally {
+        saving = false;
+        carried = [0, 0];
+        draw();
+      }
+    },
+  };
+}
+
+/** An offset after a drag, to the nearest half millimetre. */
+const dropped = (offset, moved) => (moved ? Math.round((offset + moved) * 2) / 2 : offset);
+
 let drag = null;
 let picked = false; // the page is using this drag itself
 canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId);
-  picked = view === '2d' && page.pickStart(toWorld(e.offsetX, e.offsetY));
+  // Other buttons always move the view.
+  picked = view === '2d' && e.button === 0 && page.pickStart(toWorld(e.offsetX, e.offsetY));
   if (picked) return;
   drag = [e.clientX, e.clientY];
 });
@@ -615,6 +664,7 @@ canvas.addEventListener('pointermove', (e) => {
     $('cursor').textContent = `X ${x.toFixed(2)}  Y ${y.toFixed(2)}`;
   }
   if (picked) page.pickMove(toWorld(e.offsetX, e.offsetY));
+  else if (!drag) canvas.style.cursor = view === '2d' && page.canGrab?.(toWorld(e.offsetX, e.offsetY)) ? 'move' : '';
   if (!drag) return;
   const [dx, dy] = [e.clientX - drag[0], e.clientY - drag[1]];
   drag = [e.clientX, e.clientY];

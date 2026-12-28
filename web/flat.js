@@ -78,9 +78,14 @@ const page = {
     [state, job] = [await api('flat/state'), await api('flat/toolpaths')];
     return true;
   },
-  pickStart: () => false,
-  pickMove() {},
-  pickEnd() {},
+  // The drawing can be carried about while it is being placed.
+  ...draggable(
+    () => {
+      const b = tab === 'design' && state.design?.bounds;
+      return b ? [...b.min, ...b.max] : null;
+    },
+    ([dx, dy]) => saveFlat({ offset_x: dropped(state.flat.offset_x, dx), offset_y: dropped(state.flat.offset_y, dy) }),
+  ),
 };
 
 /** The probed levels in a few words. */
@@ -249,6 +254,7 @@ const PANELS = {
         h('button', { onclick: guard(async () => { await api('flat/files', 'DELETE'); await refresh(); }) }, 'Remove')),
       d?.drawn && sizeControls(d),
       h('h2', {}, 'Placement'),
+      d && note('Drag the drawing on the view, or type where it goes.'),
       flatNumber('From left edge mm', 'offset_x', 0.5),
       flatNumber('From front edge mm', 'offset_y', 0.5),
       field('Rotation ° (anticlockwise)', state.flat.rotation, 1, (v) => saveFlat({ rotation: ((v % 360) + 360) % 360 })),
@@ -373,6 +379,18 @@ function draw() {
   if (!state) return;
   const px = drawTable(dpr, '#54412c', '#c9a27a');
 
+  // Everything that belongs to the drawing goes with it while dragged.
+  ctx.save();
+  ctx.translate(...carried);
+  const b = tab === 'design' && state.design?.bounds;
+  if (b) {
+    ctx.strokeStyle = '#ffffff60';
+    ctx.lineWidth = px;
+    ctx.setLineDash([6 * px, 4 * px]);
+    ctx.strokeRect(b.min[0], b.min[1], b.max[0] - b.min[0], b.max[1] - b.min[1]);
+    ctx.setLineDash([]);
+  }
+
   layers().forEach((layer, i) => {
     if (hidden.has(`layer:${layer.name}`)) return;
     const unused = layer.settings.cut === 'ignore';
@@ -408,6 +426,8 @@ function draw() {
       }
     });
   }
+
+  ctx.restore();
 
   // Where the levels were measured.
   const map = state.heightmap;

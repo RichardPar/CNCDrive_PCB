@@ -80,11 +80,12 @@ simulator only, not yet on a real machine.
   in X, Y and Z, and whether each bit is long enough. It also warns of overhangs and shows in
   red the places the bit cannot reach.
 - Roughs out in levels with an end mill, then follows the surface with a ball nose or end
-  mill from your tool list.
+  mill from your tool list. For raised lettering it can instead follow the outlines with an
+  end mill, from the cleared floor upwards, for clean edges.
 - Top side only: the back stays flat, and anything under an overhang is left solid.
 
-Try it with [docs/examples/relief.stl](docs/examples/relief.stl). It has been run on the
-simulator only, not yet on a real machine.
+Try it with [docs/examples/relief.stl](docs/examples/relief.stl). 3D milling has been tested on a
+Genmitsu Prover.
 
 ## Spoilboard
 
@@ -112,8 +113,8 @@ the simulator only.
 - Runs on a PC or a Raspberry Pi next to the machine, with optional webcam view.
 
 
-**PCB milling has been tested on a Genmitsu Prover (GRBL). Flat, 3D and Spoilboard have run on
-the simulator only.** Other GRBL 1.1 machines, such as FoxAlien, use the same protocol and
+**PCB and 3D milling have been tested on a Genmitsu Prover (GRBL). Flat and Spoilboard have run
+on the simulator only.** Other GRBL 1.1 machines, such as FoxAlien, use the same protocol and
 should work, but have not been tried. The Makera Carvera is not supported; see
 [what it would take](docs/carvera.md).
 

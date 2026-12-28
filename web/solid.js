@@ -59,9 +59,17 @@ const page = {
     [state, job] = [await api('solid/state'), await api('solid/toolpaths')];
     return true;
   },
-  pickStart: () => false,
-  pickMove() {},
-  pickEnd() {},
+  // The model can be carried about the block while it is being placed; like
+  // the typed distances, it cannot start off the block's left or front.
+  ...draggable(
+    () => {
+      const size = tab === 'model' && state.model?.size;
+      const { offset_x: x, offset_y: y } = state.solid;
+      return size ? [x, y, x + size[0], y + size[1]] : null;
+    },
+    ([dx, dy]) => saveSolid({ offset_x: dropped(state.solid.offset_x, dx), offset_y: dropped(state.solid.offset_y, dy) }),
+    ([dx, dy]) => [Math.max(dx, -state.solid.offset_x), Math.max(dy, -state.solid.offset_y)],
+  ),
 };
 
 // ---------- Data ----------
@@ -205,6 +213,7 @@ const PANELS = {
         h('button', { onclick: guard(async () => { await api('solid/files', 'DELETE'); await refresh(); }) }, 'Remove')),
       m && modelControls(m),
       h('h2', {}, 'Place in the block'),
+      m && note('Drag the model on the top view, or type where it goes.'),
       solidNumber('From left edge mm', 'offset_x', 0.5),
       solidNumber('From front edge mm', 'offset_y', 0.5),
       solidNumber('Top below block top mm', 'sink', 0.5),
@@ -214,6 +223,7 @@ const PANELS = {
   },
 
   cutting() {
+    const around = state.solid.direction === 'around';
     return [
       toolList(),
       note('Add end mills or ball noses above, and give each its cutting length.'),
@@ -222,15 +232,17 @@ const PANELS = {
       state.solid.rough_tool && [
         solidNumber('Depth per level mm', 'stepdown', 0.25),
         solidNumber('Stepover % of tool', 'rough_stepover', 5),
-        state.solid.finish_tool && solidNumber('Leave for finishing mm', 'allowance', 0.1),
+        state.solid.finish_tool && !around && solidNumber('Leave for finishing mm', 'allowance', 0.1),
       ],
       h('h2', {}, 'Finishing'),
       toolChoice('Tool', 'finish_tool'),
       state.solid.finish_tool && [
-        solidNumber('Stepover mm', 'finish_stepover', 0.05),
-        select('Passes run', state.solid.direction, [['x', 'Along X'], ['y', 'Along Y'], ['both', 'Both ways']], (direction) => saveSolid({ direction })),
+        solidNumber(around ? 'Step up slopes mm' : 'Stepover mm', 'finish_stepover', 0.05),
+        select('Passes run', state.solid.direction, [['x', 'Along X'], ['y', 'Along Y'], ['both', 'Both ways'], ['around', 'Around shapes']], (direction) => saveSolid({ direction })),
       ],
-      note('A ball nose gives the smoothest slopes and curves; an end mill gives sharp feet to upright walls. A smaller stepover is smoother and slower.'),
+      note(around
+        ? 'For raised lettering and flat-topped shapes, with an end mill. Roughing clears the floor; the finishing bit then follows each outline from the floor upwards. Both can be the same bit.'
+        : 'A ball nose gives the smoothest slopes and curves; an end mill gives sharp feet to upright walls. A smaller stepover is smoother and slower.'),
     ];
   },
 
@@ -358,12 +370,145 @@ function picture(s) {
   return image;
 }
 
+// ---------- The model itself ----------
+
+// Drawn by the graphics hardware, which sorts out what hides what, then copied
+// onto the board view. Where that is not to be had, or the model has too many
+// triangles to send, the grid of heights is drawn instead.
+const solids = (() => {
+  const target = document.createElement('canvas');
+  const gl = target.getContext('webgl', { antialias: true });
+  if (!gl) return null;
+  const program = gl.createProgram();
+  for (const [type, source] of [
+    [gl.VERTEX_SHADER, 'attribute vec3 at; attribute vec3 color; uniform mat4 view; varying vec3 c;'
+      + 'void main() { c = color; gl_Position = view * vec4(at, 1.0); }'],
+    [gl.FRAGMENT_SHADER, 'precision mediump float; varying vec3 c; void main() { gl_FragColor = vec4(c, 1.0); }'],
+  ]) {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    gl.attachShader(program, shader);
+  }
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return null;
+  gl.useProgram(program);
+  const view3 = gl.getUniformLocation(program, 'view');
+  const slots = ['at', 'color'].map((name) => gl.getAttribLocation(program, name));
+  slots.forEach((slot) => gl.enableVertexAttribArray(slot));
+  gl.enable(gl.DEPTH_TEST);
+
+  /** Triangles as nine numbers each, lit from the upper left and darker the
+   *  deeper they lie, as the grid of heights is. */
+  function build(points, floor, base) {
+    const data = new Float32Array(points.length * 2);
+    for (let i = 0; i < points.length; i += 9) {
+      const [ax, ay, az, bx, by, bz, cx, cy, cz] = points.slice(i, i + 9);
+      let n = [(by - ay) * (cz - az) - (bz - az) * (cy - ay), (bz - az) * (cx - ax) - (bx - ax) * (cz - az),
+        (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)];
+      const length = Math.hypot(...n) || 1;
+      n = n.map((v) => v / length);
+      const lit = Math.max(0, -n[0] * 0.5 + n[1] * 0.5 + n[2] * 0.7);
+      for (let k = 0; k < 9; k += 3) {
+        const deep = floor < 0 ? Math.min(1, points[i + k + 2] / floor) : 0;
+        const shade = (0.35 + 0.75 * lit) * (1 - 0.5 * deep);
+        data.set([points[i + k], points[i + k + 1], points[i + k + 2], ...base.map((v) => Math.min(1, v * shade / 255))],
+          (i + k) * 2);
+      }
+    }
+    const buffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    return { buffer, count: points.length / 3 };
+  }
+
+  return {
+    build,
+    drop: (part) => part && gl.deleteBuffer(part.buffer),
+    /** Draw `parts`, each with where `project` puts it: x and y as parts of
+     *  the view from its middle, and depth, more being farther. */
+    draw(width, height, parts) {
+      [target.width, target.height] = [width, height];
+      gl.viewport(0, 0, width, height);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      for (const [part, project] of parts) {
+        // The views are all straight-line ones, so four points give the matrix.
+        const o = project(0, 0, 0);
+        const axes = [project(1, 0, 0), project(0, 1, 0), project(0, 0, 1)].map((p) => p.map((v, i) => v - o[i]));
+        gl.uniformMatrix4fv(view3, false, [...axes.flatMap((a) => [...a, 0]), ...o, 1]);
+        gl.bindBuffer(gl.ARRAY_BUFFER, part.buffer);
+        slots.forEach((slot, i) => gl.vertexAttribPointer(slot, 3, gl.FLOAT, false, 24, i * 12));
+        gl.drawArrays(gl.TRIANGLES, 0, part.count);
+      }
+      return target;
+    },
+  };
+})();
+
+let built = null; // the parts last made, and what they were made from
+
+/** The floor of the block, the model, and marks where the bit cannot reach. */
+function parts() {
+  const mesh = state.model?.mesh;
+  if (!solids || !mesh) return null;
+  const { width: w, height: ht } = state.solid;
+  const marks = job?.surface;
+  const from = [mesh, marks, w, ht];
+  if (!built || built.from.some((v, i) => v !== from[i])) {
+    [built?.floor, built?.model, built?.left].forEach((p) => solids.drop(p));
+    const floor = mesh.reduce((low, v, i) => (i % 3 === 2 && v < low ? v : low), 0);
+    // A hair under the model's foot, so that the two do not flicker.
+    const z = floor - 0.01;
+    const red = [];
+    marks?.left.forEach((left, i) => {
+      if (!left) return;
+      const [x, y] = [marks.x0 + (i % marks.nx - 0.5) * marks.step, marks.y0 + (Math.floor(i / marks.nx) - 0.5) * marks.step];
+      const [x1, y1, top] = [x + marks.step, y + marks.step, marks.z[i] + 0.05];
+      red.push(x, y, top, x1, y, top, x1, y1, top, x, y, top, x1, y1, top, x, y1, top);
+    });
+    built = {
+      from,
+      floor: solids.build([0, 0, z, w, 0, z, w, ht, z, 0, 0, z, w, ht, z, 0, ht, z], floor, WOOD),
+      model: solids.build(mesh, floor, WOOD),
+      left: red.length ? solids.build(red, 0, UNREACHED) : null,
+    };
+  }
+  return built;
+}
+
+/** Copy what the hardware drew over the whole board view. */
+function paste(list) {
+  const picture3 = solids.draw(canvas.width, canvas.height, list);
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.drawImage(picture3, 0, 0);
+  ctx.restore();
+}
+
 function drawTop(dpr) {
   const px = drawTable(dpr, '#6d5233', '#c9a27a');
   const s = surface();
-  if (s && !hidden.has('model')) {
+  const made = !hidden.has('model') && parts();
+  if (made) {
+    const seen = ([dx, dy]) => (x, y, z) => {
+      const [u, v] = toScreen(x + dx, y + dy);
+      return [2 * u / canvas.clientWidth - 1, 1 - 2 * v / canvas.clientHeight, -z / 1000];
+    };
+    paste([[made.floor, seen([0, 0])], [made.model, seen(carried)], made.left && [made.left, seen(carried)]].filter(Boolean));
+  }
+  ctx.save();
+  ctx.translate(...carried);
+  if (s && !made && !hidden.has('model')) {
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(picture(s), s.x0 - s.step / 2, s.y0 - s.step / 2, s.nx * s.step, s.ny * s.step);
+  }
+  const size = tab === 'model' && state.model?.size;
+  if (size) {
+    ctx.strokeStyle = '#ffffff90';
+    ctx.lineWidth = px;
+    ctx.setLineDash([6 * px, 4 * px]);
+    ctx.strokeRect(state.solid.offset_x, state.solid.offset_y, size[0], size[1]);
+    ctx.setLineDash([]);
   }
   if (!hidden.has('cuts')) {
     for (const op of job?.operations || []) {
@@ -374,6 +519,7 @@ function drawTop(dpr) {
       ctx.stroke();
     }
   }
+  ctx.restore();
   if (machine?.connected) {
     const [x, y] = machine.wpos;
     ctx.strokeStyle = '#ffffff';
@@ -411,7 +557,15 @@ function draw3d(dpr, w, ht) {
   for (const [x, y] of [[0, 0], [width, 0], [width, height], [0, height]]) line([[x, y, -thickness], [x, y, 0]], '#c9a27a80', 1);
 
   const s = surface();
-  if (s && !hidden.has('model')) {
+  const made = !hidden.has('model') && parts();
+  if (made) {
+    const far = 2 * Math.hypot(width, height, thickness);
+    const seen = (x, y, z) => {
+      const [u, v, depth] = project(x, y, z);
+      return [2 * u / w - 1, 1 - 2 * v / ht, depth / far];
+    };
+    paste([made.floor, made.model, made.left].filter(Boolean).map((p) => [p, seen]));
+  } else if (s && !hidden.has('model')) {
     // Coarser than the top view, to keep turning it smooth.
     const k = Math.max(1, Math.ceil(Math.max(s.nx, s.ny) / 150));
     const floor = s.z.reduce((a, b) => Math.min(a, b), 0);

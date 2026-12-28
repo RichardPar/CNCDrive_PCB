@@ -517,6 +517,7 @@ enum MachineAction {
     Add(String),
     Rename(String),
     Select(String),
+    Preset(String),
     Delete,
 }
 
@@ -528,6 +529,7 @@ async fn machine_profile(State(app): State<App>, Json(a): Json<MachineAction>) -
         MachineAction::Add(name) => return Ok(d.store.add_machine(&name, &current).map(|()| Json(json!({})))?),
         MachineAction::Rename(name) => return Ok(d.store.rename_machine(&name).map(|()| Json(json!({})))?),
         MachineAction::Select(name) => d.store.select_machine(&name, current)?,
+        MachineAction::Preset(name) => d.store.add_preset(&name, current)?,
         MachineAction::Delete => d.store.delete_machine(current)?,
     };
     d.apply(chosen);
@@ -539,7 +541,8 @@ async fn machine_profile(State(app): State<App>, Json(a): Json<MachineAction>) -
 
 /// The machines that can be chosen, for the pages.
 fn machine_list(store: &Store) -> Value {
-    json!({ "names": store.machines().collect::<Vec<_>>(), "active": store.machine() })
+    let presets: Vec<_> = crate::store::PRESETS.iter().map(|p| p.0).collect();
+    json!({ "names": store.machines().collect::<Vec<_>>(), "active": store.machine(), "presets": presets })
 }
 
 #[derive(Deserialize)]

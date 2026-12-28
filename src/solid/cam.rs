@@ -7,6 +7,7 @@ use super::model::{Model, Triangle, place};
 use super::{Direction, SolidSettings};
 use crate::cam::{self, Operation, P3};
 use crate::flat::{ToolRef, Zero};
+use crate::geom::{self, Contour, Pt, Shapes};
 use crate::project::Settings;
 use crate::store::{Kind, Tool};
 use serde::Serialize;
@@ -386,6 +387,118 @@ fn finish(tips: &Field, stepover: f64, along_x: bool) -> Result<Vec<P3>, String>
     Ok(path)
 }
 
+/// Taken off a wall by the first of the two passes around it, mm.
+const WALL_SKIM: f64 = 0.6;
+/// Most triangles that outlines are worked out from.
+const MAX_OUTLINED: usize = 100_000;
+/// Most levels up a slope.
+const MAX_LEVELS: f64 = 80.0;
+
+/// What the model covers, seen from above, of everything higher than `z`.
+fn shadow(triangles: &[Triangle], z: f64) -> Shapes {
+    let mut pieces: Vec<Contour> = Vec::new();
+    for t in triangles {
+        let mut piece: Contour = Vec::new();
+        for i in 0..3 {
+            let (a, b) = (t[i], t[(i + 1) % 3]);
+            if a[2] > z {
+                piece.push([a[0], a[1]]);
+            }
+            if (a[2] > z) != (b[2] > z) {
+                let k = (z - a[2]) / (b[2] - a[2]);
+                piece.push([a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k]);
+            }
+        }
+        // Only the faces seen from above; walls are edge on.
+        if piece.len() >= 3 && geom::signed_area(&piece) > 1e-9 {
+            pieces.push(piece);
+        }
+    }
+    geom::union(&pieces)
+}
+
+/// The parts of a closed loop that stay inside the box, at height `z`.
+fn within(loop_: &[Pt], min: Pt, max: Pt, z: f64) -> Vec<Vec<P3>> {
+    let mut runs: Vec<Vec<P3>> = Vec::new();
+    let mut open = false;
+    for i in 0..loop_.len() {
+        let (a, b) = (loop_[i], loop_[(i + 1) % loop_.len()]);
+        let (mut from, mut to) = (0.0f64, 1.0f64);
+        for axis in 0..2 {
+            let d = b[axis] - a[axis];
+            if d.abs() < 1e-12 {
+                if a[axis] < min[axis] - 1e-6 || a[axis] > max[axis] + 1e-6 {
+                    to = -1.0;
+                }
+                continue;
+            }
+            let (p, q) = ((min[axis] - a[axis]) / d, (max[axis] - a[axis]) / d);
+            from = from.max(p.min(q));
+            to = to.min(p.max(q));
+        }
+        if from > to {
+            open = false;
+            continue;
+        }
+        let at = |k: f64| [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, z];
+        if !open || from > 0.0 {
+            runs.push(vec![at(from)]);
+        }
+        runs.last_mut().unwrap().push(at(to));
+        open = to >= 1.0;
+    }
+    runs
+}
+
+/// Passes around everything that stands above each level, starting on the
+/// floor and working up. The bit comes at each wall from the cleared side:
+/// once a little way off, then on the line. A level whose outline is that of
+/// the one below has been cut already, so upright walls take one level.
+fn around(
+    triangles: &[Triangle],
+    floor: f64,
+    step: f64,
+    radius: f64,
+    min: Pt,
+    max: Pt,
+) -> Result<Vec<Vec<P3>>, String> {
+    if triangles.len() > MAX_OUTLINED {
+        return Err("the model is too detailed to follow its outlines; use passes along X or Y.".into());
+    }
+    let step = step.max(-floor / MAX_LEVELS);
+    let mut paths: Vec<Vec<P3>> = Vec::new();
+    let mut below = None;
+    let mut points = 0;
+    let mut level = floor;
+    while level < -1e-3 {
+        let shapes = shadow(triangles, level + 0.01);
+        let size = (geom::total_area(&shapes), shapes.iter().flatten().map(Vec::len).sum::<usize>());
+        if below.is_none_or(|(area, n): (f64, usize)| (area - size.0).abs() > 0.01 || n != size.1) {
+            for extra in [WALL_SKIM, 0.0] {
+                for shape in geom::offset(&shapes, radius + extra) {
+                    for (i, mut c) in shape.into_iter().enumerate() {
+                        // Climb milling: clockwise around the outside of what
+                        // is kept, the other way inside it.
+                        if (geom::signed_area(&c) > 0.0) == (i == 0) {
+                            c.reverse();
+                        }
+                        for run in within(&c, min, max, level) {
+                            points += run.len();
+                            paths.push(run);
+                        }
+                    }
+                }
+            }
+        }
+        if points > MAX_POINTS {
+            return Err("following the outlines would be too long a program; use a wider stepover.".into());
+        }
+        below = Some(size);
+        level += step;
+    }
+    Ok(paths)
+}
+
 /// Area of surface facing down above the floor, which nothing from above can
 /// reach behind.
 fn overhang(triangles: &[Triangle], floor: f64) -> f64 {
@@ -424,8 +537,13 @@ fn shown(f: &Field, left: &[bool]) -> Surface {
     Surface { x0: f.x0 + half, y0: f.y0 + half, step, nx, ny, z, left: marked }
 }
 
-/// The model in place, for showing before anything is generated.
-pub fn preview(model: &Model, s: &SolidSettings) -> (Surface, [f64; 3]) {
+/// Most triangles sent to the page to be drawn as they are.
+const MAX_DRAWN: usize = 60_000;
+
+/// The model in place, for showing before anything is generated: its heights,
+/// its size and, unless there are too many, its triangles as x, y, z of each
+/// corner in turn.
+pub fn preview(model: &Model, s: &SolidSettings) -> (Surface, [f64; 3], Option<Vec<f32>>) {
     let (triangles, size) = place(model, s.scale, s.turn, [s.offset_x, s.offset_y], -s.sink);
     let floor = (-s.sink - size[2]) as f32;
     let r = (size[0].max(size[1]) / 220.0).max(0.05);
@@ -435,7 +553,9 @@ pub fn preview(model: &Model, s: &SolidSettings) -> (Surface, [f64; 3]) {
     let max = [s.offset_x + size[0] + edge, s.offset_y + size[1] + edge];
     let mut field = Field::new(min, max, r, floor);
     triangles.iter().for_each(|t| field.draw(t));
-    (shown(&field, &[]), size)
+    let mesh = (triangles.len() <= MAX_DRAWN)
+        .then(|| triangles.iter().flatten().flatten().map(|&v| v as f32).collect());
+    (shown(&field, &[]), size, mesh)
 }
 
 /// Check the model against the block and the machine and, if it can be cut,
@@ -555,6 +675,15 @@ pub fn generate(model: &Model, s: &SolidSettings, tools: &[Tool], machine: &Sett
         );
     }
     job.surface = Some(shown(&field, &left));
+    let outlines = s.direction == Direction::Around && finisher.is_some();
+    if outlines {
+        if finisher.is_some_and(|c| c.tool.kind != Kind::Endmill) {
+            job.check("Passes around the shapes", Verdict::Fail, "These need an end mill to finish with; a ball nose needs passes along X or Y.");
+        }
+        if rougher.is_none() {
+            job.check("Passes around the shapes", Verdict::Fail, "Choose a roughing tool too: it is what clears the floor.");
+        }
+    }
     if !job.millable() {
         return job;
     }
@@ -563,10 +692,15 @@ pub fn generate(model: &Model, s: &SolidSettings, tools: &[Tool], machine: &Sett
     if let Some(c) = rougher {
         let profile = Profile::new(c.tool.dia, c.tool.kind == Kind::Ball, r);
         let mut target = drop_tool(&field, &profile);
-        let allowance = if finisher.is_some() { s.allowance as f32 } else { 0.0 };
+        // Outline passes only touch the walls, so roughing must finish the floor.
+        let allowance = if finisher.is_some() && !outlines { s.allowance as f32 } else { 0.0 };
         target.z.iter_mut().for_each(|z| *z = (*z + allowance).min(0.0));
         match rough(&target, s.stepdown, c.tool.dia * s.rough_stepover / 100.0) {
-            Ok(paths) if !paths.is_empty() => operations.push(operation("rough", format!("Roughing, {depth:.1} mm deep"), c, paths, machine)),
+            Ok(paths) if !paths.is_empty() => {
+                // Less than the model's height where it brings its own floor.
+                let deepest = -paths.iter().flatten().map(|p| p[2]).fold(0.0, f64::min);
+                operations.push(operation("rough", format!("Roughing, {deepest:.1} mm deep"), c, paths, machine));
+            }
             Ok(_) => job.check("Roughing", Verdict::Warn, "There is nothing to rough out."),
             Err(e) => job.check("Roughing", Verdict::Fail, e),
         }
@@ -578,9 +712,20 @@ pub fn generate(model: &Model, s: &SolidSettings, tools: &[Tool], machine: &Sett
             Direction::X => &[true],
             Direction::Y => &[false],
             Direction::Both => &[true, false],
+            Direction::Around => &[],
         };
-        match ways.iter().map(|&x| finish(&tips, s.finish_stepover, x)).collect::<Result<Vec<_>, _>>() {
-            Ok(paths) => operations.push(operation("finish", "Finishing the surface".into(), c, paths, machine)),
+        let (name, made) = if outlines {
+            // The deepest the roughing goes.
+            let bottom = tips.z.iter().copied().fold(0.0f32, f32::min) as f64;
+            let paths = around(&triangles, bottom, s.finish_stepover, c.tool.dia / 2.0, min, max);
+            ("Walls, from the floor up", paths)
+        } else {
+            let rows = ways.iter().map(|&x| finish(&tips, s.finish_stepover, x)).collect();
+            ("Finishing the surface", rows)
+        };
+        match made {
+            Ok(paths) if paths.is_empty() => job.check("Finishing", Verdict::Warn, "There are no walls to go around."),
+            Ok(paths) => operations.push(operation("finish", name.into(), c, paths, machine)),
             Err(e) => job.check("Finishing", Verdict::Fail, e),
         }
     }
@@ -700,6 +845,52 @@ mod tests {
         assert_eq!(verdict(&run(&|_, _| {}), "Detail the bit can reach"), Verdict::Warn);
         let square = run(&|s, _| (s.finish_tool, s.offset_x) = (None, 0.0));
         assert_eq!(verdict(&square, "Detail the bit can reach"), Verdict::Ok);
+    }
+
+    #[test]
+    fn follows_outlines_from_the_floor_up() {
+        let flat = Some(ToolRef { kind: Kind::Endmill, dia: 3.0, angle: 0.0 });
+        let around = SolidSettings { direction: Direction::Around, finish_tool: flat, ..settings() };
+        // A step on top of the box, so that there are two levels of wall.
+        let mut model = load("a.stl", box_stl(20.0, 10.0, 2.0).as_bytes()).unwrap();
+        let top = load("a.stl", box_stl(10.0, 10.0, 2.0).as_bytes()).unwrap();
+        model.triangles.extend(top.triangles.iter().map(|t| t.map(|p| [p[0], p[1], p[2] + 2.0])));
+        let job = generate(&model, &around, &tools(), &Settings::default());
+        assert!(job.millable(), "{:?}", job.checks);
+        let walls = &job.operations[1];
+        let mut levels: Vec<f64> = walls.paths.iter().map(|p| p[0][2]).collect();
+        assert!(levels.is_sorted(), "from the floor up: {levels:?}");
+        levels.dedup();
+        assert_eq!(levels.len(), 2, "upright walls take one level each: {levels:?}");
+        assert!((levels[0] + 4.0).abs() < 1e-3 && (levels[1] + 2.0).abs() < 0.1, "{levels:?}");
+        // The last pass at the foot is a bit's radius off the box, not more.
+        let foot: Vec<P3> = walls.paths.iter().rfind(|p| p[0][2] == levels[0]).unwrap().clone();
+        for p in foot {
+            let d = (10.0 - p[0]).max(p[0] - 30.0).max(0.0).hypot((10.0 - p[1]).max(p[1] - 20.0).max(0.0));
+            assert!((d - 1.5).abs() < 0.02, "{p:?} is {d} from the box");
+        }
+        // Roughing leaves the floor finished.
+        let lowest = job.operations[0].paths.iter().flatten().map(|p| p[2]).fold(0.0, f64::min);
+        assert!((lowest + 4.0).abs() < 1e-3, "{lowest}");
+
+        for bad in [
+            SolidSettings { finish_tool: settings().finish_tool, ..around.clone() },
+            SolidSettings { rough_tool: None, ..around.clone() },
+        ] {
+            let job = generate(&model, &bad, &tools(), &Settings::default());
+            assert_eq!(verdict(&job, "Passes around the shapes"), Verdict::Fail);
+        }
+    }
+
+    #[test]
+    fn outlines_stop_at_the_edge_of_the_block() {
+        let square = [[-1.0, -1.0], [5.0, -1.0], [5.0, 5.0], [-1.0, 5.0]];
+        let runs = within(&square, [0.0, 0.0], [10.0, 10.0], -1.0);
+        // Two sides are on the block, joined at their corner.
+        assert_eq!((runs.len(), runs[0].len()), (1, 3));
+        assert!(runs.iter().flatten().all(|p| p[0] >= 0.0 && p[1] >= 0.0 && p[2] == -1.0));
+        let inside = within(&square, [-2.0, -2.0], [10.0, 10.0], 0.0);
+        assert_eq!((inside.len(), inside[0].len()), (1, 5));
     }
 
     #[test]
