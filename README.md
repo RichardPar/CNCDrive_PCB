@@ -39,32 +39,20 @@ down the dog work.
 - **3D**: an STL or STEP model carved from a block, from above.
 - **Spoilboard**: flattens the machine's own wasteboard and puts a grid of holes in it.
 
-## Spoilboard
+## PCB milling
 
-![A grid of holes ready to cut](docs/screenshots/spoilboard.png)
-
-- **Surfacing:** a wide cutter skims the whole area flat, back and forth.
-- **Holes:** choose a drill or end mill, the hole size and depth, and the grid: as many holes
-  as fit, or a number of columns and rows.
-
-It refuses work beyond the machine's travel or deeper than the spoilboard. It has been run on
-the simulator only.
-
-## 3D milling
-
-![A relief model placed in its block, seen in 3D](docs/screenshots/3d.png)
-
-- Loads an STL (taken as millimetres) or a STEP file, and lets you turn and scale it.
-- Takes the size of your block and places the model in it.
-- **Checks that the machine can mill it** before making any toolpath: the block, the travel
-  in X, Y and Z, and whether each bit is long enough. It also warns of overhangs and shows in
-  red the places the bit cannot reach.
-- Roughs out in levels with an end mill, then follows the surface with a ball nose or end
-  mill from your tool list.
-- Top side only: the back stays flat, and anything under an overhang is left solid.
-
-Try it with [docs/examples/relief.stl](docs/examples/relief.stl). It has been run on the
-simulator only, not yet on a real machine.
+- Probes quickly, lifting only **Lift between points** (1 mm) above the last contact.
+  Raise it for a badly warped board.
+- Probes every point twice, takes a third reading if the two differ by more than 0.02 mm,
+  and warns of points that stand out sharply from their neighbours (swarf, a loose board).
+- Loads Gerber copper and outline layers and Excellon drill files, singly or as one `.zip`
+  of your KiCad plot folder.
+- Isolation, copper clearing, drilling and cutout toolpaths for V bits, drills and end mills,
+  cutting in depth steps.
+- Generates a board edge with holding tabs when there is no outline layer.
+- Probes only the area being cut, and corrects the cuts for an uneven surface.
+- Re-mills a selected area a little deeper where isolation did not cut through.
+- Double-sided boards with pin holes for flipping, the same size as the spoilboard's holes.
 
 ## Flat milling
 
@@ -82,31 +70,53 @@ simulator only, not yet on a real machine.
 Try it with [docs/examples/sign.svg](docs/examples/sign.svg). It has been run on the
 simulator only, not yet on a real machine.
 
-## PCB features
+## 3D milling
 
-- Probes quickly, lifting only **Lift between points** (1 mm) above the last contact.
-  Raise it for a badly warped board.
-- Probes every point twice, takes a third reading if the two differ by more than 0.02 mm,
-  and warns of points that stand out sharply from their neighbours (swarf, a loose board).
-- Loads Gerber copper and outline layers and Excellon drill files, singly or as one `.zip`
-  of your KiCad plot folder.
-- Isolation, copper clearing, drilling and cutout toolpaths for V bits, drills and end mills,
-  cutting in depth steps.
-- Generates a board edge with holding tabs when there is no outline layer.
-- Probes the work area and corrects the cuts for an uneven surface.
-- Re-mills a selected area a little deeper where isolation did not cut through.
-- Double-sided boards with pin holes for flipping.
+![A relief model placed in its block, seen in 3D](docs/screenshots/3d.png)
+
+- Loads an STL (taken as millimetres) or a STEP file, and lets you turn and scale it.
+- Takes the size of your block and places the model in it.
+- **Checks that the machine can mill it** before making any toolpath: the block, the travel
+  in X, Y and Z, and whether each bit is long enough. It also warns of overhangs and shows in
+  red the places the bit cannot reach.
+- Roughs out in levels with an end mill, then follows the surface with a ball nose or end
+  mill from your tool list.
+- Top side only: the back stays flat, and anything under an overhang is left solid.
+
+Try it with [docs/examples/relief.stl](docs/examples/relief.stl). It has been run on the
+simulator only, not yet on a real machine.
+
+## Spoilboard
+
+![A grid of holes ready to cut, with two bolts marked](docs/screenshots/spoilboard.png)
+
+- **New board:** cuts a fresh spoilboard out of a sheet lying on the old one, held by tabs,
+  with four recessed mounting holes for the T-slots.
+- **Surfacing:** a wide cutter skims the whole area flat, back and forth.
+- **Holes:** choose a drill or end mill, the hole size and depth, and the grid: as many holes
+  as fit, or a number of columns and rows.
+- **Bolts:** mark where the mounting bolts are, and the grid leaves those holes out.
+
+It refuses work beyond the machine's travel or deeper than the spoilboard. It has been run on
+the simulator only.
+
+## On every job
+
 - Jog, zero, spindle control and job running over USB serial, with a simulator to try it out.
+- A job carries on if the web page is closed.
+- Lifts clear for bit changes (**Tool change lift**, 20 mm).
 - Reconnects after a lost link and offers to restore work zero.
 - Saved settings, job profiles, machine profiles (name, travel, bed size) and a list of your
   tools.
 - Runs on a PC or a Raspberry Pi next to the machine, with optional webcam view.
 
-**Tested on a Genmitsu Prover (GRBL).** Other GRBL 1.1 machines, such as FoxAlien, use the same
-protocol and should work, but have not been tried. The Makera Carvera is not supported; see
+
+**PCB milling has been tested on a Genmitsu Prover (GRBL). Flat, 3D and Spoilboard have run on
+the simulator only.** Other GRBL 1.1 machines, such as FoxAlien, use the same protocol and
+should work, but have not been tried. The Makera Carvera is not supported; see
 [what it would take](docs/carvera.md).
 
-## Screenshots
+## PCB screenshots
 
 | | |
 | --- | --- |
@@ -121,12 +131,23 @@ protocol and should work, but have not been tried. The Makera Carvera is not sup
 cargo run --release          # then open http://127.0.0.1:8087/
 ```
 
-Options: `--port 8087`, `--sim-speed 20` (how much faster than real time the simulator runs).
+Options:
 
-Building on Linux needs `libudev-dev`. To use a USB port your user needs to be in the
+| Option | Meaning |
+| --- | --- |
+| `--port 8087` | port to serve on |
+| `--sim-speed 20` | how much faster than real time the simulator runs |
+| `--listen ADDRESS` | let other computers connect (needs `--password-file`) |
+| `--password-file FILE` | web password |
+| `--data-dir DIR` | where settings and tools are kept |
+
+Building needs a current stable Rust. Building on Linux needs `libudev-dev`. To use a USB port your user needs to be in the
 `dialout` group.
 
 ## Running on a Linux PC
+
+**The 0.2.0 download has PCB milling only.** For Flat, 3D and Spoilboard, build from source
+as above until the next release. This also applies to the Windows and ARM downloads.
 
 Download `cncdrive-<version>-linux-x86_64.tar.gz` from the
 [releases page](https://github.com/RichardPar/CNCDrive_PCB/releases). It needs no extra
@@ -215,18 +236,21 @@ it, or your key.
 
 ## Using it
 
-**[User manual](docs/manual.md)**: from a KiCad design to a finished board, including bit
-changes, double-sided boards and what to do when something goes wrong.
+**[User manual](docs/manual.md)** ([PDF](docs/manual.pdf)): all four modes, bit changes, and
+what to do when something goes wrong.
 
 In short, for a board: set up the **Board**, load the **Files**, pick the **Tools**,
 **Probe** the surface, generate the **Paths**, then run each job under **Milling**. For a
 flat part: set the **Stock**, load the **Design**, say what each of the **Layers** does,
-generate the **Paths** and run them under **Milling**.
+generate the **Paths** and run them under **Milling**. For 3D: the **Block**, the **Model**,
+the **Cutting** bits, check and generate the **Paths**, then **Milling**. For a spoilboard:
+**New board** if you need one, then **Surface**, **Grid**, **Cutter** and **Milling**.
 
 ## Safety
 
 - Tested on a Genmitsu Prover. On any machine, for the first run remove the bit (or zero Z
   well above the board), keep a hand on the power switch, and check jog directions.
+- Closing the web page does **not** stop a job. Use STOP or the power switch.
 - STOP (or Esc) does a feed hold then a soft reset. It is not an emergency stop: it
   relies on the computer and USB link.
 - Drilling and cutout go through the board: use a sacrificial layer.
@@ -244,7 +268,8 @@ generate the **Paths** and run them under **Milling**.
   A STEP file using shapes the reader does not know is refused: export STL instead.
 - Flat on wood: pockets and engraving are measured from the highest point, so low spots are
   cut shallower.
-- Loaded files and the heightmap last as long as the server runs (the heightmap can be
+- Flat: **Drill circles** with an end mill leaves a loose core in circles over twice its width.
+- Loaded files, models and the heightmap last as long as the server runs (the heightmap can be
   exported).
 
 ## Layout
@@ -257,7 +282,7 @@ generate the **Paths** and run them under **Milling**.
 | `src/cam.rs` | isolation, clearing, drilling, cutout |
 | `src/flat/` | SVG import and flat toolpaths |
 | `src/solid/` | STL and STEP models, 3D checks and toolpaths |
-| `src/spoil.rs` | spoilboard hole grid |
+| `src/spoil.rs` | spoilboard: new board, surfacing, hole grid |
 | `src/gcode.rs`, `src/heightmap.rs` | G-code and surface compensation |
 | `src/machine/` | GRBL controller, simulator, USB serial, saved position |
 | `src/store.rs`, `src/camera.rs` | settings and tools, webcam |

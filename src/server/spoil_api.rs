@@ -73,9 +73,13 @@ async fn set_settings(State(app): State<App>, Json(new): Json<SpoilSettings>) ->
     let area = |s: &SpoilSettings| (s.width, s.height, s.thickness);
     let surfaced = |s: &SpoilSettings| (area(s), s.surface_tool, s.surface_depth, s.surface_step, s.stepover);
     let drilled = |s: &SpoilSettings| {
-        (area(s), s.tool, s.hole, s.depth, s.step, (s.first_x, s.first_y), (s.spacing_x, s.spacing_y), s.columns, s.rows)
+        let grid = ((s.first_x, s.first_y), (s.spacing_x, s.spacing_y), s.columns, s.rows);
+        (area(s), s.tool, s.hole, s.depth, s.step, grid, s.bolts.clone(), s.bolt_dia)
     };
     let (resurface, redrill) = (surfaced(old) != surfaced(&new), drilled(old) != drilled(&new));
+    if (area(old), &old.blank) != (area(&new), &new.blank) {
+        d.spoil.runs.remove("blank");
+    }
     if resurface {
         d.spoil.runs.remove("surface");
     }

@@ -12,9 +12,7 @@ The CNCDrive logo at the top of each mode takes you back to the first page.
 
 - [Before you start](#before-you-start)
 - [The screen](#the-screen)
-- [Milling a board](#milling-a-board)
-- [Changing bits](#changing-bits)
-- [Double-sided boards](#double-sided-boards)
+- [PCB milling](#pcb-milling)
 - [Flat milling](#flat-milling)
 - [3D milling](#3d-milling)
 - [Spoilboard](#spoilboard)
@@ -24,37 +22,60 @@ The CNCDrive logo at the top of each mode takes you back to the first page.
 
 ## Before you start
 
-You need:
-
-- the machine, connected by USB to the computer running CNCDrive;
-- a copper-clad blank, fixed flat over a sacrificial layer, because drilling and cutout go
-  right through;
-- a V bit for the tracks, drills for the holes and an end mill for the cutout;
-- a probe lead with a clip for the bit and one for the copper;
-- your design as Gerber and Excellon drill files.
+You need the machine, connected by USB to the computer running CNCDrive, and bits to suit
+the job.
 
 **Safety.** **STOP** in the top bar (or the Esc key) halts the machine, but it depends on the
 computer and the USB link, so it is not an emergency stop. Keep the machine's power switch
 within reach. On a new machine, make the first run with no bit fitted and check that each
 jog button moves the way you expect.
 
+**Closing the page does not stop the machine.** Once a job has started it runs to the end,
+and shows its progress when you open the page again.
+
 ## The screen
 
 ![A job running](screenshots/machine.png)
 
-- **Left:** six tabs, in the order you use them, and the settings for the chosen tab.
-- **Middle:** the board on the machine table. The buttons above it fit the view, switch to a
-  3D view of the probed surface, turn the design and choose the side. The tick boxes show
-  and hide layers.
+- **Left:** numbered tabs, in the order you use them, and the settings for the chosen tab.
+- **Middle:** the work on the machine table. The buttons above it fit the view and show or
+  hide what is drawn.
 - **Right:** the machine controls, on every tab, with the webcam picture below them if a USB
   webcam is attached. Click the picture to enlarge it.
 - **Top:** the machine's state and position, progress, **Pause**, **Resume** and **STOP**.
   Pause holds the movement; the spindle keeps turning.
 
+### Connecting and setting zero
+
+In the right-hand column choose the machine's **USB port** (the list starts on
+**Simulator**) and press **Connect**. If the port is missing, check the cable and press
+**Rescan USB**.
+
+Jog the bit over the point that is to be X0 Y0, usually the lower-left corner of the work,
+and press **Set XY zero**. Z zero is set as each mode describes. **Step mm** and **Feed
+mm/min** set the size and speed of each jog; Z refuses steps over 10 mm.
+
+### Tool list
+
+The **Tool list** is shared by all four modes. Add each bit you own by type (**V carve**,
+**Drill**, **End mill**, **Ball nose** or **Surfacing**) and size, then open it to set its
+feed, plunge and spindle speed. Which bits a job can use depends on the job.
+
 The screenshots here use the built-in simulator, a KiCad demo board and a drawn webcam
 picture.
 
-## Milling a board
+## PCB milling
+
+This takes a KiCad design to a finished board. You need:
+
+- a copper-clad blank, fixed flat over a sacrificial layer, because drilling and cutout go
+  right through;
+- a V bit for the tracks, drills for the holes and an end mill for the cutout;
+- a probe lead with a clip for the bit and one for the copper;
+- your design as Gerber and Excellon drill files.
+
+The tick boxes above the board show and hide layers, and the buttons there also switch to a
+3D view of the probed surface, turn the design and choose the side.
 
 ### 1. Set up the blank
 
@@ -112,15 +133,10 @@ both matter.
 clears keep-outs, such as the space under an antenna, and other bare areas wide enough for
 the end mill. It adds a **Copper clearing** job.
 
-### 4. Connect and set work zero
+### 4. Set work zero
 
-In the right-hand column choose the machine's **USB port** (the list starts on
-**Simulator**) and press **Connect**. If the port is missing, check the cable and press
-**Rescan USB**.
-
-Jog the bit over the lower-left corner of the blank and press **Set XY zero**. Then lower it
-to 1–3 mm above the copper. **Step mm** and **Feed mm/min** set the size and speed of each
-jog; Z refuses steps over 10 mm.
+[Connect](#connecting-and-setting-zero), jog the bit over the lower-left corner of the blank
+and press **Set XY zero**. Then lower it to 1–3 mm above the copper.
 
 ### 5. Probe the surface
 
@@ -197,7 +213,7 @@ the board clamped, with the same V bit and XY zero.
 
 Only the grooves inside the box are cut, in a single pass, following the heightmap.
 
-## Changing bits
+### Changing bits
 
 A new bit sits at a different height, so set Z again. Keep XY zero as it is.
 
@@ -213,7 +229,7 @@ With a heightmap loaded, **Probe Z zero** goes back to the map's first point, so
 still be copper there. **Set Z zero here** instead takes the bit's present height as the
 surface, allowing for the heightmap at that spot.
 
-## Double-sided boards
+### Double-sided boards
 
 1. Tick **Double-sided** on the Board tab. Two pin holes are added on the centre line. They are
    3.175 mm, the same as the [spoilboard holes](#spoilboard) start at, so one size of pin fits
@@ -292,6 +308,9 @@ For each layer choose the **Cut**:
 | Engrave | follows the line, shallow | V bit or end mill |
 | Drill circles | a hole at each circle; an end mill bores circles larger than itself | drill or end mill |
 | Ignore | nothing | |
+
+A circle more than twice as wide as the end mill is bored round its edge only, which leaves
+a loose core in the middle. Use a bigger bit, or put it on a **Pocket** layer instead.
 
 Then the tool, the **Depth** (or **Right through**), the **Depth per pass**, the **Stepover**
 for a pocket, and **Holding tabs** for a profile. Tabs are left only when the cut goes right
@@ -395,7 +414,7 @@ chosen on the right:
 | Bit long enough | fit a longer bit, or reduce the model's height |
 
 A failed check means no toolpaths, so nothing can be run. Two things only warn: **overhangs**,
-which are left solid, and **detail the bit can reach**, shown in red. Without a cutting length
+which are left solid, and **detail the bit cannot reach**, shown in red. Without a cutting length
 for a bit, its length is not checked and you are told so.
 
 Look at the time for each job. Roughing a deep model takes hours at a low feed; set the
@@ -410,18 +429,56 @@ that top: set Z zero for the second bit on a part of the top still at full heigh
 corner beyond the model. With zero on the spoilboard this problem does not arise, so prefer it
 when changing bits.
 
-Once a job has started you can close the page: the job carries on, and shows its progress when
-you open the page again.
-
 ## Spoilboard
 
-Choose **Spoilboard** on the first page to flatten the wasteboard, drill it, or both.
+Choose **Spoilboard** on the first page to cut a new wasteboard, flatten it, drill a grid of
+holes in it, or any of these.
 
-![A grid of holes](screenshots/spoilboard.png)
+![A grid of holes, with two bolts marked](screenshots/spoilboard.png)
 
-Give the area and the spoilboard's thickness. Set XY zero at the lower-left corner of the area.
+Give the area and the spoilboard's thickness. X0 Y0 is the lower-left corner of the area.
+
+### New board
+
+![A new board with its four mounting holes](screenshots/newboard.png)
+
+On **1 · New board**, tick **Cut a new board** to make a spoilboard from a sheet, such as MDF,
+lying on the old one.
+
+1. **Size:** the width, height and thickness of the new board. The cutter runs outside the
+   outline, so the board must be smaller than the machine's travel by at least the cutter's
+   width.
+2. **Mounting holes:** four, centred on the board. Set how far **apart in X** and **in Y**
+   their centres are. Left alone, they suit the Genmitsu 3018's bed, whose T-slots run left to
+   right, 45 mm apart, the first and last 22.5 mm from the bed's edges: the holes are near the
+   ends in X, and a whole number of 45 mm apart in Y.
+3. **Screws:** the hole diameter, and the diameter and depth of the recess for the head. They
+   start at a 6.5 mm hole and a 12 mm recess for M6, **half the board's thickness** deep. An M6
+   socket head is 6 mm tall, so on a 12 mm board it ends up level with the top: before
+   surfacing over it, make the recess deeper than 6 mm by more than you skim, or use a screw
+   with a lower head.
+4. **Cut:** an end mill no wider than the screw hole, the depth per pass, how far to go into
+   the board underneath, and the holding tabs.
+5. Hold the sheet down **outside the outline**. Set XY zero where the new board's lower-left
+   corner is to be, at least half a cutter in from the sheet's edge and the end of the travel,
+   and Z zero on top of the sheet. Run it from **5 · Milling**: the mounting holes are cut first,
+   then the outline.
+6. Break the board out, trim the tabs, and screw it to sliding nuts in the T-slots,
+   centred on the bed front to back so that the holes are over slots.
+   **Check the screw length:** it must not bottom out in the T-slot. Under the head there is the
+   board's thickness less the recess (half of it with the starting figures), and the rest of the
+   screw goes into the T-slot.
+
+**Keep the grid clear of these holes** marks them as bolts to miss for the grid of holes,
+described below.
+
+The bolts and clamps of the old board must be below its surface where the cutter passes.
 
 ### Surface
+
+![The surfacing passes](screenshots/surfacing.png)
+
+If you have just fitted a new board, set XY and Z zero on it first.
 
 1. Add the wide cutter to the **Tool list** as type **Surfacing**, with its cutting width. Open
    it to set its feed, plunge and spindle speed; follow the maker's figures.
@@ -440,7 +497,13 @@ more and run it again.
 2. **Grid:** give the hole diameter and depth, where the first hole's centre is, and the
    spacing. It fits as many holes as it can; type **Columns** or **Rows** to choose, and **As
    many as fit** to go back.
-3. Change to the cutter and set Z zero again, on the new surface if you have just surfaced.
+   The diameter starts at 3.175 mm, the same as the [PCB pin holes](#double-sided-boards).
+3. **Bolts to miss:** press **Mark bolts on the view** and click where each mounting bolt is,
+   or jog the bit over a bolt and press **Bolt is under the bit**. Holes that would come within
+   the **keep clear** circle are left out and shown dotted. Bolt heads must be below the
+   surface; if any stand proud, raise **Safe Z** above them. Surfacing still passes over the
+   marked places, so sink the heads deeper than you skim.
+4. Change to the cutter and set Z zero again, on the new surface if you have just surfaced.
    Press **Run** on the holes.
 
 Read the checks before running. The work must be inside the machine's travel and the holes no
@@ -474,6 +537,15 @@ contact, and the bit keeps going down.
 - **ALARM 4 or 5:** the probe was already touching, or never made contact. Check the lead and
   that the bit started 1–3 mm above the copper.
 
+### A 3D model cannot be milled
+
+Read the failed check: it says whether the block, the travel, the depth or the bit's length
+is the trouble. If a STEP file is refused when you load it, export STL instead.
+
+### Z runs into its top stop
+
+Lower **Tool change lift** under **Machine**, or set Z zero with less height used up.
+
 ### Alarms
 
 The job is dropped and a red bar gives the reason. Clear the cause, then press **Unlock**;
@@ -494,7 +566,8 @@ again.
 ## Machines
 
 At the top of the right-hand column, **Machine** opens to show its name, the **Travel** in X,
-Y and Z (how far the tool can move) and the **Bed** width and depth. The travel limits what may be run;
+Y and Z (how far the tool can move), the **Bed** width and depth, and the **Tool change lift**.
+The travel limits what may be run;
 the bed is only drawn, centred under the travel.
 
 **New…** adds a machine, starting with the sizes on screen, and changes you then make belong
@@ -503,8 +576,8 @@ discards probed heightmaps. Loading a job profile leaves the machine as it is.
 
 ## Settings and profiles
 
-Settings are saved as you change them. **1 · Board → Job profile** saves and loads named sets of
-settings, for different materials or bits.
+Settings are saved as you change them. In PCB milling, **1 · Board → Job profile** saves and
+loads named sets of settings, for different materials or bits.
 
 The spindle can be run by hand from the right-hand column. **Reverse** works only if your
 controller has the direction output wired.

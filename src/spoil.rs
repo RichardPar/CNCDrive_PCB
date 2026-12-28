@@ -1,4 +1,5 @@
-//! A grid of holes in a spoilboard, and whether the machine can cut it.
+//! A spoilboard: cut a new one out of a sheet, flatten it and put a grid of
+//! holes in it, and whether the machine can do that.
 
 use crate::cam::{self, Operation, P3};
 use crate::flat::ToolRef;
@@ -10,6 +11,99 @@ use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
 
 const MAX_HOLES: usize = 2000;
+const MAX_BOLTS: usize = 200;
+
+/// A new board, cut out of a sheet lying on the old one, with four holes to
+/// mount it by. Its size is the area's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Blank {
+    pub cut: bool,
+    pub tool: Option<ToolRef>,
+    pub step: f64,
+    /// How far the cuts go into what is underneath.
+    pub breakthrough: f64,
+    /// Between the centres of the mounting holes; 0 to work it out.
+    pub apart_x: f64,
+    pub apart_y: f64,
+    pub hole: f64,
+    /// Recess for the screw head, so it sits below the surface.
+    pub head: f64,
+    /// How deep the recess goes; half the board's thickness until set.
+    pub head_depth: Option<f64>,
+    pub tabs: u32,
+    pub tab_width: f64,
+    pub tab_height: f64,
+}
+
+impl Default for Blank {
+    fn default() -> Self {
+        Blank {
+            cut: false,
+            tool: None,
+            step: 1.0,
+            breakthrough: 0.3,
+            apart_x: 0.0,
+            apart_y: 0.0,
+            // M6 socket head screws.
+            hole: 6.5,
+            head: 12.0,
+            head_depth: None,
+            tabs: 4,
+            tab_width: 5.0,
+            tab_height: 2.0,
+        }
+    }
+}
+
+/// Least material between a screw head's recess and the edge of the board.
+const WALL: f64 = 3.0;
+/// The Genmitsu 3018's bed has T-slots running left to right, this far apart
+/// front to back, the outer two half as far from the bed's edges. So holes a
+/// whole number of them apart, centred on a board centred on the bed, are over
+/// slots. Along a slot the nuts slide, so X is free.
+const SLOT: f64 = 45.0;
+/// How near the edge a hole is put when its place is worked out.
+const INSET: f64 = 15.0;
+
+impl Blank {
+    /// How far apart the mounting holes are on a board of this size.
+    pub fn apart(&self, width: f64, height: f64) -> [f64; 2] {
+        let room = |size: f64| (size - 2.0 * INSET).max(0.0);
+        let pick = |set: f64, auto: f64| if set > 0.0 { set } else { auto };
+        [pick(self.apart_x, room(width)), pick(self.apart_y, (room(height) / SLOT).floor() * SLOT)]
+    }
+
+    /// The four mounting holes, centred on the board, in the order to cut them.
+    pub fn holes(&self, width: f64, height: f64) -> Vec<Pt> {
+        let [x, y] = self.apart(width, height);
+        let (left, front) = ((width - x) / 2.0, (height - y) / 2.0);
+        vec![[left, front], [left + x, front], [left + x, front + y], [left, front + y]]
+    }
+
+    pub fn recess(&self, thickness: f64) -> f64 {
+        self.head_depth.unwrap_or(thickness / 2.0)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        let check = |name: &str, v: f64, lo: f64, hi: f64| {
+            (lo..=hi).contains(&v).then_some(()).ok_or(format!("{name} must be between {lo} and {hi}"))
+        };
+        check("new board depth per pass", self.step, 0.1, 20.0)?;
+        check("depth into what is underneath", self.breakthrough, 0.0, 3.0)?;
+        check("mounting holes apart in X", self.apart_x, 0.0, 3000.0)?;
+        check("mounting holes apart in Y", self.apart_y, 0.0, 3000.0)?;
+        check("screw hole diameter", self.hole, 2.0, 14.0)?;
+        check("screw head recess", self.head, 3.0, 30.0)?;
+        check("recess depth", self.head_depth.unwrap_or(0.0), 0.0, 30.0)?;
+        check("tab width", self.tab_width, 0.0, 30.0)?;
+        check("tab height", self.tab_height, 0.0, 30.0)?;
+        if self.tabs > 20 {
+            return Err("at most 20 tabs".into());
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -39,6 +133,11 @@ pub struct SpoilSettings {
     pub surface_step: f64,
     /// Between passes, % of the bit's width.
     pub stepover: f64,
+    /// Where the bolts holding the board down are, from work zero.
+    pub bolts: Vec<Pt>,
+    /// Holes are kept out of a circle this wide round each.
+    pub bolt_dia: f64,
+    pub blank: Blank,
 }
 
 impl Default for SpoilSettings {
@@ -62,6 +161,9 @@ impl Default for SpoilSettings {
             surface_depth: 0.5,
             surface_step: 0.5,
             stepover: 40.0,
+            bolts: Vec::new(),
+            bolt_dia: 12.0,
+            blank: Blank::default(),
         }
     }
 }
@@ -85,10 +187,18 @@ impl SpoilSettings {
         check("depth to skim off", self.surface_depth, 0.05, 10.0)?;
         check("surfacing depth per pass", self.surface_step, 0.05, 3.0)?;
         check("surfacing stepover", self.stepover, 10.0, 80.0)?;
+        check("room kept round a bolt", self.bolt_dia, 1.0, 60.0)?;
+        if self.bolts.len() > MAX_BOLTS {
+            return Err(format!("at most {MAX_BOLTS} bolts"));
+        }
+        for &[x, y] in &self.bolts {
+            check("bolt position", x, -100.0, 3000.0)?;
+            check("bolt position", y, -100.0, 3000.0)?;
+        }
         if self.columns > 500 || self.rows > 500 {
             return Err("at most 500 columns and 500 rows".into());
         }
-        Ok(())
+        self.blank.validate()
     }
 }
 
@@ -97,6 +207,8 @@ pub struct Job {
     pub checks: Vec<Check>,
     /// Centres of the holes.
     pub holes: Vec<Pt>,
+    /// Places in the grid left out because of a bolt.
+    pub skipped: Vec<Pt>,
     pub columns: usize,
     pub rows: usize,
     /// Empty when a check fails.
@@ -104,6 +216,17 @@ pub struct Job {
     pub millable: bool,
     /// Flattening the board; `None` until a bit is chosen for it.
     pub surfacing: Option<Surfacing>,
+    /// Cutting a new board; `None` unless asked for.
+    pub blank: Option<NewBoard>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct NewBoard {
+    pub checks: Vec<Check>,
+    pub millable: bool,
+    /// The mounting holes, and how far apart they are.
+    pub screws: Vec<Pt>,
+    pub apart: [f64; 2],
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -155,7 +278,12 @@ fn clear_hole(at: Pt, hole: f64, tool: f64, step: f64, depth: f64) -> Vec<P3> {
 
 pub fn generate(s: &SpoilSettings, tools: &[Tool], machine: &Settings) -> Job {
     let mut job = Job::default();
-    // Surfacing is run first, and stands or falls on its own.
+    // Each stage stands or falls on its own, in the order they are run.
+    if s.blank.cut {
+        let (board, operation) = new_board(s, tools, machine);
+        job.blank = Some(board);
+        job.operations.extend(operation);
+    }
     if let Some(wanted) = s.surface_tool {
         let (surfacing, operation) = surface(s, wanted, tools, machine);
         job.surfacing = Some(surfacing);
@@ -199,6 +327,17 @@ fn surface(s: &SpoilSettings, wanted: ToolRef, tools: &[Tool], machine: &Setting
         s.surface_depth < s.thickness,
         format!("Skims {} mm off {} mm of spoilboard.", s.surface_depth, s.thickness),
     );
+    if !s.bolts.is_empty() {
+        job.checks.push(Check {
+            name: "Bolts under the surfacing bit",
+            verdict: Verdict::Warn,
+            detail: format!(
+                "The whole area is skimmed, over the {} marked bolt(s) too: their heads must be more than {} mm below the surface.",
+                s.bolts.len(),
+                s.surface_depth
+            ),
+        });
+    }
     let z = s.surface_depth + machine.safe_z;
     job.check("Z travel", z <= machine.travel_z, format!("Needs {z:.1} mm; this machine has {} mm.", machine.travel_z));
     let tool = find(tools, wanted)
@@ -229,6 +368,133 @@ fn surface(s: &SpoilSettings, wanted: ToolRef, tools: &[Tool], machine: &Setting
         o
     });
     (Surfacing { checks: job.checks, millable }, operation)
+}
+
+fn new_board(s: &SpoilSettings, tools: &[Tool], machine: &Settings) -> (NewBoard, Option<Operation>) {
+    let b = &s.blank;
+    let mut job = Job::default();
+    let tool = b
+        .tool
+        .and_then(|w| find(tools, w))
+        .filter(|t| t.kind == Kind::Endmill)
+        .and_then(|t| t.mill.map(|m| (t, m)));
+    let dia = tool.map_or(0.0, |(t, _)| t.dia);
+    // The cutter runs outside the outline, so the board keeps its size.
+    let (w, h) = (s.width + dia, s.height + dia);
+    job.check(
+        "Within the machine's travel",
+        w <= machine.travel_x + 1e-6 && h <= machine.travel_y + 1e-6,
+        if w <= machine.travel_x + 1e-6 && h <= machine.travel_y + 1e-6 {
+            format!("The cutter covers {w:.1} × {h:.1} mm, from {:.1} mm outside zero.", dia / 2.0)
+        } else {
+            format!(
+                "Cutting round it needs {w:.1} × {h:.1} mm; this machine travels {} × {} mm. Make the board no more than {:.1} × {:.1} mm.",
+                machine.travel_x,
+                machine.travel_y,
+                machine.travel_x - dia,
+                machine.travel_y - dia
+            )
+        },
+    );
+    let screws = b.holes(s.width, s.height);
+    let apart = b.apart(s.width, s.height);
+    let margin = b.head.max(b.hole) / 2.0 + WALL;
+    // Inside the board, and far enough apart to leave each head its own seat.
+    let room = apart[0] > b.head.max(b.hole)
+        && apart[1] > b.head.max(b.hole)
+        && screws[0][0] >= margin - 1e-6
+        && screws[0][1] >= margin - 1e-6;
+    job.check(
+        "Mounting holes",
+        room,
+        if room {
+            format!("4 holes, {} mm apart in X and {} mm in Y.", apart[0], apart[1])
+        } else {
+            format!("Holes {} × {} mm apart do not suit a {} × {} mm board.", apart[0], apart[1], s.width, s.height)
+        },
+    );
+    let recess = b.recess(s.thickness);
+    let under = s.thickness - recess;
+    job.check(
+        "Screw heads",
+        recess == 0.0 || (b.head > b.hole && under >= 2.0 - 1e-9),
+        if recess == 0.0 {
+            "No recess: the heads stand on the surface, in the way of surfacing.".to_string()
+        } else if b.head <= b.hole {
+            "The recess must be wider than the screw hole.".into()
+        } else if under < 2.0 - 1e-9 {
+            format!("A {recess} mm recess leaves {under:.1} mm under the head; 2 mm is the least.")
+        } else {
+            format!(
+                "{recess} mm deep, on {under:.1} mm of board. An M6 socket head is 6 mm tall: to surface over it, go deeper than 6 mm by more than you skim, or use a lower head."
+            )
+        },
+    );
+    let depth = s.thickness + b.breakthrough;
+    let z = depth + machine.safe_z;
+    job.check("Z travel", z <= machine.travel_z, format!("Needs {z:.1} mm; this machine has {} mm.", machine.travel_z));
+    match tool {
+        None => job.check("Cutter", false, "Choose an end mill from the tool list."),
+        Some((t, mill)) => {
+            job.check(
+                "Cutter",
+                t.dia <= b.hole + 0.05,
+                if t.dia <= b.hole + 0.05 {
+                    format!("{} mm end mill.", t.dia)
+                } else {
+                    format!("A {} mm end mill cannot make a {} mm screw hole.", t.dia, b.hole)
+                },
+            );
+            if mill.reach <= 0.0 {
+                job.checks.push(Check {
+                    name: "Cutter is long enough",
+                    verdict: Verdict::Warn,
+                    detail: format!("Not checked: give its cutting length in the tool list. It must reach {depth} mm."),
+                });
+            } else {
+                job.check("Cutter is long enough", mill.reach + 1e-6 >= depth, format!("Reaches {} mm; {depth} mm needed.", mill.reach));
+            }
+        }
+    }
+    let millable = job.checks.iter().all(|c| c.verdict != Verdict::Fail);
+    let operation = tool.filter(|_| millable).map(|(tool, mill)| {
+        let r = tool.dia / 2.0;
+        // Screws first, while the board is still part of the sheet.
+        let mut paths = Vec::new();
+        for &at in &screws {
+            if recess > 0.0 {
+                paths.push(clear_hole(at, b.head, tool.dia, b.step, recess));
+            }
+            paths.push(clear_hole(at, b.hole.max(tool.dia), tool.dia, b.step, depth));
+        }
+        let outline = [[-r, -r], [s.width + r, -r], [s.width + r, s.height + r], [-r, s.height + r]];
+        let tab_z = -(s.thickness - b.tab_height).max(0.0);
+        let tabs = if b.tab_height > 0.0 && b.tab_width > 0.0 { b.tabs } else { 0 };
+        paths.push(
+            cam::levels(depth, b.step)
+                .into_iter()
+                .flat_map(|z| cam::with_tabs(&outline, z, tabs, b.tab_width + tool.dia, tab_z))
+                .collect(),
+        );
+        let mut o = Operation {
+            id: "blank".into(),
+            name: format!("New board {} × {} mm, 4 mounting holes", s.width, s.height),
+            tool: format!("{} mm end mill", tool.dia),
+            tool_dia: tool.dia,
+            feed: mill.feed,
+            plunge: mill.plunge,
+            spindle: mill.spindle,
+            paths,
+            drills: Vec::new(),
+            drill_depth: 0.0,
+            peck: 0.0,
+            minutes: 0.0,
+            cut_length: 0.0,
+        };
+        cam::estimate(&mut o, machine);
+        o
+    });
+    (NewBoard { checks: job.checks, millable, screws, apart }, operation)
 }
 
 fn holes(job: &mut Job, s: &SpoilSettings, tools: &[Tool], machine: &Settings) {
@@ -268,24 +534,41 @@ fn holes(job: &mut Job, s: &SpoilSettings, tools: &[Tool], machine: &Settings) {
     for row in 0..job.rows {
         for i in 0..job.columns {
             let column = if row % 2 == 0 { i } else { job.columns - 1 - i };
-            job.holes.push([s.first_x + column as f64 * s.spacing_x, s.first_y + row as f64 * s.spacing_y]);
+            let at = [s.first_x + column as f64 * s.spacing_x, s.first_y + row as f64 * s.spacing_y];
+            let clear = (s.hole + s.bolt_dia) / 2.0;
+            if s.bolts.iter().any(|&bolt| geom::dist(at, bolt) < clear - 1e-6) {
+                job.skipped.push(at);
+            } else {
+                job.holes.push(at);
+            }
         }
     }
+    if job.holes.is_empty() {
+        job.check("Bolts", false, "Every hole of the grid is where a bolt is.");
+        return;
+    }
+    let total = job.holes.len();
+    if !job.skipped.is_empty() {
+        job.checks.push(Check {
+            name: "Bolts",
+            verdict: Verdict::Ok,
+            detail: format!("{} hole(s) left out to clear the bolts: {total} to cut.", job.skipped.len()),
+        });
+    }
 
-    let far = [
-        s.first_x + (job.columns - 1) as f64 * s.spacing_x,
-        s.first_y + (job.rows - 1) as f64 * s.spacing_y,
-    ];
+    let fold = |axis: usize, pick: fn(f64, f64) -> f64, from: f64| job.holes.iter().map(|h| h[axis]).fold(from, pick);
+    let near = [fold(0, f64::min, f64::MAX), fold(1, f64::min, f64::MAX)];
+    let far = [fold(0, f64::max, f64::MIN), fold(1, f64::max, f64::MIN)];
     let r = s.hole / 2.0;
     job.check(
         "Within the area",
-        s.first_x >= r - 1e-6 && s.first_y >= r - 1e-6 && far[0] + r <= s.width + 1e-6 && far[1] + r <= s.height + 1e-6,
+        near[0] >= r - 1e-6 && near[1] >= r - 1e-6 && far[0] + r <= s.width + 1e-6 && far[1] + r <= s.height + 1e-6,
         format!("The holes reach X {:.1}, Y {:.1} mm of {} × {} mm.", far[0] + r, far[1] + r, s.width, s.height),
     );
     job.check(
         "Within the machine's travel",
         far[0] + out <= machine.travel_x + 1e-6 && far[1] + out <= machine.travel_y + 1e-6
-            && s.first_x >= out - 1e-6 && s.first_y >= out - 1e-6,
+            && near[0] >= out - 1e-6 && near[1] >= out - 1e-6,
         format!(
             "The tool moves to X {:.1}, Y {:.1} mm; this machine travels {} × {} mm.",
             far[0] + out, far[1] + out, machine.travel_x, machine.travel_y
@@ -427,6 +710,58 @@ mod tests {
         s.tool = s.surface_tool;
         let job = generate(&SpoilSettings { depth: 6.0, ..s }, &tools, &Settings::default());
         assert!(!job.millable && job.surfacing.unwrap().millable);
+    }
+
+    #[test]
+    fn leaves_out_holes_where_bolts_are() {
+        // One on a hole, one near enough to clip its edge, one well between.
+        let s = SpoilSettings { bolts: vec![[15.0, 15.0], [55.0, 45.0], [30.0, 30.0]], ..settings() };
+        let job = generate(&s, &tools(), &Settings::default());
+        assert!(job.millable, "{:?}", job.checks);
+        assert_eq!(job.skipped, [[15.0, 15.0], [45.0, 45.0]]);
+        assert_eq!((job.holes.len(), job.operations[0].paths.len()), (58, 58));
+        assert!(job.operations[0].name.starts_with("58 holes"));
+    }
+
+    #[test]
+    fn cuts_a_new_board_with_four_mounting_holes() {
+        let mill = ToolRef { kind: Kind::Endmill, dia: 3.0, angle: 0.0 };
+        let mut s = SpoilSettings { width: 290.0, height: 170.0, ..settings() };
+        s.blank = Blank { cut: true, tool: Some(mill), ..Default::default() };
+        let job = generate(&s, &tools(), &Settings::default());
+        let board = job.blank.as_ref().unwrap();
+        assert!(board.millable, "{:?}", board.checks);
+        // Near the ends along the slots, whole slots apart across them.
+        assert_eq!(board.screws, [[15.0, 17.5], [275.0, 17.5], [275.0, 152.5], [15.0, 152.5]]);
+        // Centred on the 180 mm bed, the board starts 5 mm in, which puts the
+        // holes on the first and last slots.
+        assert_eq!((board.screws[0][1] + 5.0, board.screws[3][1] + 5.0), (22.5, 157.5));
+        let o = &job.operations[0];
+        assert_eq!((o.id.as_str(), o.paths.len()), ("blank", 9));
+        // The outline runs a cutter's radius outside, goes right through, and
+        // stands tabs 2 mm high on the way.
+        let outline = o.paths.last().unwrap();
+        assert!(outline.iter().all(|p| (-1.5..=291.5).contains(&p[0]) && (-1.5..=171.5).contains(&p[1])));
+        assert!(outline.iter().any(|p| (p[2] + 12.3).abs() < 1e-9));
+        assert!(outline.iter().any(|p| (p[2] + 10.0).abs() < 1e-9));
+
+        // The recess is half the thickness until a depth is given.
+        assert_eq!(s.blank.recess(s.thickness), 6.0);
+        assert!(o.paths[0].iter().all(|p| p[2] >= -6.0 - 1e-9) && o.paths[0].iter().any(|p| p[2] <= -6.0 + 1e-9));
+        assert_eq!((s.blank.recess(18.0), Blank { head_depth: Some(7.0), ..s.blank.clone() }.recess(18.0)), (9.0, 7.0));
+
+        // Spacings of one's own are taken as given.
+        (s.blank.apart_x, s.blank.apart_y) = (250.0, 100.0);
+        let board = generate(&s, &tools(), &Settings::default()).blank.unwrap();
+        assert_eq!(board.screws[0], [20.0, 35.0]);
+
+        // Nothing for holes off the board, or a board as big as the travel.
+        for change in [|s: &mut SpoilSettings| s.blank.apart_x = 289.0, |s: &mut SpoilSettings| s.width = 300.0] {
+            let mut bad = s.clone();
+            change(&mut bad);
+            let job = generate(&bad, &tools(), &Settings::default());
+            assert!(!job.blank.unwrap().millable && job.operations.iter().all(|o| o.id != "blank"));
+        }
     }
 
     #[test]

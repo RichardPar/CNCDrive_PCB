@@ -1,5 +1,5 @@
 'use strict';
-// The spoilboard page: flatten it with a wide bit, and put a grid of holes in it.
+// The spoilboard page: cut a new one, flatten it with a wide bit, and put a grid of holes in it.
 
 BIT_FIELDS.endmill = BIT_FIELDS.ball = ['mill', [
   ['feed', 'Feed mm/min', 10],
@@ -13,11 +13,12 @@ BIT_FIELDS.surface = ['mill', BIT_FIELDS.endmill[1].slice(0, 3)];
 tab = 'surface';
 
 const stock = () => ({ w: state.spoil.width, h: state.spoil.height });
+let marking = false; // clicks on the view mark bolts
 const toolKey = (t) => `${t.kind}|${t.angle}|${t.dia}`;
 
 /** What the shared code needs to know about this page. */
 const page = {
-  toolInUse: (tool) => [state.spoil.tool, state.spoil.surface_tool].some((t) => t && toolKey(t) === toolKey(tool)),
+  toolInUse: (tool) => [state.spoil.tool, state.spoil.surface_tool, state.spoil.blank.tool].some((t) => t && toolKey(t) === toolKey(tool)),
   zeroZ: () => ({ action: 'spoil_zero_z' }),
   touchOff: () => ({ action: 'spoil_touch_off' }),
   probeQuestion() {
@@ -40,7 +41,12 @@ const page = {
     job = state.job;
     return true;
   },
-  pickStart: () => false,
+  /** While marking, a click puts a bolt there, or takes one away. */
+  pickStart(at) {
+    if (!marking || tab !== 'grid') return false;
+    toggleBolt(at);
+    return true;
+  },
   pickMove() {},
   pickEnd() {},
 };
@@ -62,6 +68,43 @@ const saveSpoil = guard(async (patch) => {
   try { await api('spoil/settings', 'PUT', { ...state.spoil, ...patch }); } finally { await refresh(); }
 });
 
+const near = (a, b, within) => Math.hypot(a[0] - b[0], a[1] - b[1]) <= within;
+const tenth = (v) => Math.round(v * 10) / 10;
+
+function toggleBolt(at) {
+  const { bolts, bolt_dia, hole } = state.spoil;
+  const there = bolts.findIndex((b) => near(at, b, Math.max(bolt_dia / 2, 3)));
+  if (there >= 0) return saveSpoil({ bolts: bolts.filter((_, i) => i !== there) });
+  // A click on a hole means that hole's own centre.
+  const on = [...job.holes, ...job.skipped].find((h) => near(at, h, hole / 2 + 3));
+  return saveSpoil({ bolts: [...bolts, (on || at).map(tenth)] });
+}
+
+function boltControls() {
+  const { bolts } = state.spoil;
+  return [
+    h('h2', {}, 'Bolts to miss'),
+    h('button', {
+      class: marking ? 'primary' : '',
+      onclick: () => { marking = !marking; render(); },
+    }, marking ? 'Done marking' : 'Mark bolts on the view'),
+    marking && note('Click where each bolt is. Click a bolt again to take it away.'),
+    machine?.connected && h('button', {
+      disabled: !!machine.task,
+      title: 'Jog the bit over a bolt first',
+      onclick: () => saveSpoil({ bolts: [...bolts, [tenth(machine.wpos[0]), tenth(machine.wpos[1])]] }),
+    }, 'Bolt is under the bit'),
+    spoilNumber('Keep clear diameter mm', 'bolt_dia', 1),
+    bolts.map(([x, y], i) => h('div', { class: 'row' },
+      h('span', { class: 'note stat' }, `Bolt ${i + 1}: X ${x} Y ${y}`),
+      h('button', { title: 'Remove', onclick: () => saveSpoil({ bolts: bolts.filter((_, k) => k !== i) }) }, '✕'))),
+    bolts.length > 0 && [
+      h('button', { onclick: () => confirm('Remove all the marked bolts?') && saveSpoil({ bolts: [] }) }, 'Remove all'),
+      note('Bolt heads must be below the surface. If any stand proud, raise Safe Z above them: the bit crosses between holes at that height.'),
+    ],
+  ];
+}
+
 // ---------- Panels ----------
 
 function field(label, value, step, onchange) {
@@ -82,15 +125,17 @@ function checks(of = job) {
   ];
 }
 
+const saveBlank = (patch) => saveSpoil({ blank: { ...state.spoil.blank, ...patch } });
+const blankNumber = (label, key, step) => field(label, state.spoil.blank[key], step, (v) => saveBlank({ [key]: v }));
+
 /** Choose a bit of the given kinds for one of the jobs. */
-function toolChoice(label, key, kinds) {
-  const current = state.spoil[key];
+function toolChoice(label, key, kinds, current = state.spoil[key], save = saveSpoil) {
   const tools = kinds.flatMap(ofKind);
   return pick(label, current ? { value: toolKey(current), text: toolName(current) } : { value: '', text: 'none' },
     [['', '— none —'], ...tools.map((t) => [toolKey(t), toolName(t)])],
     (v) => {
       const t = tools.find((x) => toolKey(x) === v);
-      saveSpoil({ [key]: t ? { kind: t.kind, dia: t.dia, angle: t.angle } : null });
+      save({ [key]: t ? { kind: t.kind, dia: t.dia, angle: t.angle } : null });
     });
 }
 
@@ -101,7 +146,58 @@ const board = () => [
   spoilNumber('Thickness mm', 'thickness', 1),
 ];
 
+/** The new board's mounting holes are bolts the grid has to miss. */
+function screwsAsBolts() {
+  const { bolts, bolt_dia, blank } = state.spoil;
+  if (bolts.length && !confirm('Replace the bolts already marked with these mounting holes?')) return;
+  saveSpoil({
+    bolts: job.blank.screws.map((p) => p.map(tenth)),
+    bolt_dia: Math.max(bolt_dia, blank.head + 2),
+  });
+}
+
 const PANELS = {
+  newboard() {
+    const { blank, width, height } = state.spoil;
+    const enable = h('label', { class: 'field' }, 'Cut a new board',
+      h('input', { type: 'checkbox', checked: blank.cut, onchange: (e) => saveBlank({ cut: e.target.checked }) }));
+    if (!blank.cut) {
+      return [
+        h('h2', {}, 'New board'),
+        enable,
+        note('Cuts a new spoilboard out of a sheet lying on the old one, with four mounting holes for the T-slots of the bed.'),
+      ];
+    }
+    return [
+      toolList(),
+      h('h2', {}, 'New board'),
+      enable,
+      board(),
+      note('X0 Y0 is the lower-left corner of the new board, and Z zero the top of the sheet. The sheet must reach past it on every side.'),
+      h('h2', {}, 'Mounting holes'),
+      field('Apart in X mm', blank.apart_x || job.blank.apart[0], 1, (v) => saveBlank({ apart_x: v })),
+      field('Apart in Y mm', blank.apart_y || job.blank.apart[1], 1, (v) => saveBlank({ apart_y: v })),
+      (blank.apart_x > 0 || blank.apart_y > 0) && h('button', { onclick: () => saveBlank({ apart_x: 0, apart_y: 0 }) }, 'Work them out'),
+      note('Centre to centre, and centred on the board. The T-slots run left to right, 45 mm apart: keep Y to a multiple of that, and centre the board on the bed front to back.'),
+      blankNumber('Hole diameter mm', 'hole', 0.5),
+      blankNumber('Head recess diameter mm', 'head', 0.5),
+      field('Recess depth mm', blank.head_depth ?? state.spoil.thickness / 2, 0.5, (v) => saveBlank({ head_depth: v })),
+      blank.head_depth !== null && h('button', { onclick: () => saveBlank({ head_depth: null }) }, 'Half the thickness'),
+      h('h2', {}, 'Cut'),
+      toolChoice('End mill', 'tool', ['endmill'], blank.tool, saveBlank),
+      blankNumber('Depth per pass mm', 'step', 0.25),
+      blankNumber('Into what is underneath mm', 'breakthrough', 0.1),
+      field('Holding tabs', blank.tabs, 1, (v) => saveBlank({ tabs: Math.round(v) })),
+      blankNumber('Tab width mm', 'tab_width', 1),
+      blankNumber('Tab height mm', 'tab_height', 0.5),
+      checks(job.blank),
+      job.blank.screws.length > 0 && [
+        h('button', { onclick: screwsAsBolts }, 'Keep the grid clear of these holes'),
+        note(`So the grid of holes on a ${width} × ${height} mm board keeps clear of them.`),
+      ],
+    ];
+  },
+
   surface() {
     return [
       toolList(),
@@ -147,6 +243,8 @@ const PANELS = {
         disabled: !state.spoil.columns && !state.spoil.rows,
         onclick: () => saveSpoil({ columns: 0, rows: 0 }),
       }, 'As many as fit'),
+      boltControls(),
+      number('Safe Z mm', 'safe_z', 0.5),
       checks(),
     ];
   },
@@ -170,12 +268,12 @@ const PANELS = {
       !connected && note('Connect a machine, on the right, to run these.'),
       job.surfacing && !job.surfacing.millable && checks(job.surfacing),
       state.spoil.tool && !job.millable && checks(),
+      job.blank && !job.blank.millable && checks(job.blank),
       !job.operations.length && note('Choose a bit for surfacing, or a cutter for the holes.'),
       job.operations.map((op) => {
         const mark = runs[op.id];
-        const surface = op.id === 'surface';
-        let [kind, label] = ['next', '▶ Next'];
-        if (!surface && job.operations.some((o) => o.id === 'surface') && !runs.surface?.done) [kind, label] = ['waiting', 'Not run'];
+        // The first job not yet done is the next one.
+        let [kind, label] = op === job.operations.find((o) => !runs[o.id]?.done) ? ['next', '▶ Next'] : ['waiting', 'Not run'];
         if (op.id === running) [kind, label] = ['running', 'Running…'];
         else if (mark?.done) [kind, label] = ['done', '✓ Done'];
         else if (mark) [kind, label] = ['stopped', `✗ Stopped at ${mark.percent}%`];
@@ -187,15 +285,13 @@ const PANELS = {
             h('button', {
               disabled: !idle,
               onclick: () => confirm(`${mark?.done ? `${op.name} has ALREADY been run. Run it again?` : op.name}\n\n`
-                + (surface
-                  ? 'Z zero must be on the HIGHEST point of the spoilboard, and XY zero at the lower-left corner of the area. Are the clamps and screws below the surface or out of the way, '
-                  : `Z zero must be on the TOP of the spoilboard${runs.surface?.done ? ', set again on the NEW surface' : ''}. Is the spoilboard fixed down, its screws clear of the holes, `)
-                + `and the ${op.tool} fitted? The spindle will start.`)
+                + runQuestion(op))
                 && act({ action: 'spoil_run', op: op.id }),
             }, mark ? 'Run again' : 'Run'),
             h('a', { href: `/api/spoil/gcode/${op.id}`, download: `${op.id}.nc` }, h('button', {}, 'Download G-code'))));
       }),
-      job.operations.length > 1 && note('After surfacing, change the bit and set Z zero again on the new surface; XY zero stays.'),
+      job.blank && note('After cutting a new board, bolt it down, then set XY and Z zero on it before surfacing.'),
+      job.operations.some((o) => o.id === 'surface') && note('After surfacing, change the bit and set Z zero again on the new surface; XY zero stays.'),
       Object.keys(runs).length > 0 && h('button', {
         disabled: !!running,
         onclick: () => confirm('Clear the Done marks?') && act({ action: 'spoil_clear_runs' }),
@@ -204,7 +300,17 @@ const PANELS = {
   },
 };
 
-const TABS = [['surface', '1 · Surface'], ['grid', '2 · Grid'], ['cutter', '3 · Cutter'], ['milling', '4 · Milling']];
+/** What must be true before a job is started. */
+function runQuestion(op) {
+  const check = {
+    blank: `Z zero must be on the TOP of the new sheet, and XY zero where the new board's lower-left corner is to be, with sheet and travel for the cutter beyond every side. Is the sheet held down clear of the outline, `,
+    surface: 'Z zero must be on the HIGHEST point of the spoilboard, and XY zero at the lower-left corner of the area. Are the clamps and screws below the surface or out of the way, ',
+    holes: `Z zero must be on the TOP of the spoilboard${runs.surface?.done ? ', set again on the NEW surface' : ''}. Is the spoilboard fixed down, its screws clear of the holes, `,
+  }[op.id];
+  return `${check}and the ${op.tool} fitted? The spindle will start.`;
+}
+
+const TABS = [['newboard', '1 · New board'], ['surface', '2 · Surface'], ['grid', '3 · Grid'], ['cutter', '4 · Cutter'], ['milling', '5 · Milling']];
 
 function render() {
   if (!state) return;
@@ -246,6 +352,32 @@ function draw() {
     }
   }
 
+  // The new board: its outline and its mounting holes.
+  if (tab === 'newboard' && job.blank) {
+    const { blank } = state.spoil;
+    const cut = job.operations.find((o) => o.id === 'blank');
+    if (cut) {
+      ctx.strokeStyle = '#4fc3f7';
+      ctx.lineWidth = cut.tool_dia;
+      ctx.beginPath();
+      trace(cut.paths[cut.paths.length - 1], false);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = job.blank.millable ? '#e3cba8' : '#ff3b30';
+    ctx.lineWidth = 1.5 * px;
+    for (const [x, y] of job.blank.screws) {
+      for (const [dia, fill] of [[blank.head, '#4a361f'], [blank.hole, '#2a1f12']]) {
+        ctx.fillStyle = fill;
+        ctx.beginPath();
+        ctx.arc(x, y, dia / 2, 0, 2 * Math.PI);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+    finishDrawing(dpr, px);
+    return;
+  }
+
   // Red when the grid cannot be cut.
   ctx.fillStyle = '#2a1f12';
   ctx.strokeStyle = job.millable ? '#e3cba8' : '#ff3b30';
@@ -257,9 +389,37 @@ function draw() {
     ctx.stroke();
   }
 
+  // Bolts, with the room kept round them, and the holes given up for them.
+  ctx.strokeStyle = '#ff6b5e';
+  ctx.fillStyle = '#ff6b5e40';
+  for (const [x, y] of state.spoil.bolts) {
+    ctx.beginPath();
+    ctx.arc(x, y, state.spoil.bolt_dia / 2, 0, 2 * Math.PI);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    trace([[x - 3 * px, y - 3 * px], [x + 3 * px, y + 3 * px]], false);
+    trace([[x - 3 * px, y + 3 * px], [x + 3 * px, y - 3 * px]], false);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = '#ffffff50';
+  ctx.setLineDash([3 * px, 3 * px]);
+  for (const [x, y] of job.skipped) {
+    ctx.beginPath();
+    ctx.arc(x, y, state.spoil.hole / 2, 0, 2 * Math.PI);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+
+  finishDrawing(dpr, px);
+}
+
+/** Where the tool is, and the labels over everything. */
+function finishDrawing(dpr, px) {
   if (machine?.connected) {
     const [x, y] = machine.wpos;
     ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.5 * px;
     ctx.beginPath();
     trace([[x - 16 * px, y], [x + 16 * px, y]], false);
     trace([[x, y - 16 * px], [x, y + 16 * px]], false);
