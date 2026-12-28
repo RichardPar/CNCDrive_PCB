@@ -172,6 +172,20 @@ perfectly flat.
 Cards are marked done, stopped or running. **New board** clears the marks for the next
 blank. After cutout, cut through the holding tabs with a knife and file them smooth.
 
+### Re-milling an area
+
+If part of the board did not cut through, cut just that part again, a little deeper. Leave
+the board clamped, with the same V bit and XY zero.
+
+1. On **6 · Milling**, press **Re-mill area** on the **Isolation milling** card, beside
+   **Run again**, and drag a box on the board. The grooves that will be cut are shown in
+   yellow.
+2. Set **Deeper by mm** (0.03 mm to start with). It is added to the normal depth, so to go
+   deeper still on a second try, enter a larger figure. The groove gets a little wider too.
+3. Press **Cut this area**.
+
+Only the grooves inside the box are cut, in a single pass, following the heightmap.
+
 ## Changing bits
 
 A new bit sits at a different height, so set Z again. Keep XY zero as it is.

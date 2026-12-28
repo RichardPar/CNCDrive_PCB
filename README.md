@@ -41,6 +41,7 @@ down the dog work.
   cutting in depth steps.
 - Generates a board edge with holding tabs when there is no outline layer.
 - Probes the work area and corrects the cuts for an uneven surface.
+- Re-mills a selected area a little deeper where isolation did not cut through.
 - Double-sided boards with pin holes for flipping.
 - Jog, zero, spindle control and job running over USB serial, with a simulator to try it out.
 - Reconnects after a lost link and offers to restore work zero.

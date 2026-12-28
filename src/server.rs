@@ -1,7 +1,7 @@
 //! HTTP API and the embedded web page.
 
 use crate::archive;
-use crate::cam::{self, Job};
+use crate::cam::{self, Job, Operation};
 use crate::camera::Camera;
 use crate::gcode;
 use crate::heightmap::{Grid, HeightMap};
@@ -29,7 +29,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Where a run is recorded. Isolation and clearing belong to one side; on a
 /// double-sided board everything else goes right through, so counts for both.
 fn run_key(s: &Settings, op: &str) -> String {
-    if s.double_sided && !matches!(op, "isolation" | "clearing") {
+    if s.double_sided && !matches!(op, "isolation" | "clearing" | "remill") {
         format!("Both:{op}")
     } else {
         format!("{:?}:{op}", s.side)
@@ -580,6 +580,11 @@ async fn current_toolpaths(State(app): State<App>) -> Json<Value> {
 fn build_program(d: &Data, op: &str, compensate: bool) -> Result<(String, Vec<String>), String> {
     let job = d.job.as_ref().ok_or("generate the toolpaths first")?;
     let o = job.operations.iter().find(|o| o.id == op).ok_or("no such operation")?;
+    program_for(d, o, compensate)
+}
+
+/// Check an operation against the machine and heightmap, and write it out.
+fn program_for(d: &Data, o: &Operation, compensate: bool) -> Result<(String, Vec<String>), String> {
     let s = &d.settings;
     let points = || o.paths.iter().flatten().map(|p| [p[0], p[1]]).chain(o.drills.iter().copied());
     let b = crate::geom::Bounds::of(points());
@@ -678,6 +683,8 @@ enum Action {
     Probe,
     TouchOff,
     Run { op: String, compensate: bool },
+    /// Cut the isolation grooves inside `area` again, `extra` mm deeper.
+    Remill { area: [f64; 4], extra: f64, compensate: bool },
     Pause,
     Resume,
     Abort,
@@ -849,6 +856,16 @@ async fn machine_action(State(app): State<App>, Json(a): Json<Action>) -> Api<Js
         Action::Run { op, compensate } => {
             let (name, lines) = build_program(&d, &op, compensate)?;
             Command::Run { id: run_key(&s, &op), name, lines }
+        }
+        Action::Remill { area, extra, compensate } => {
+            if !(0.005..=0.2).contains(&extra) || !area.iter().all(|v| v.is_finite()) {
+                return Err("re-mill between 0.005 and 0.2 mm deeper".into());
+            }
+            let job = d.job.as_ref().ok_or("generate the toolpaths first")?;
+            let isolation = job.operations.iter().find(|o| o.id == "isolation").ok_or("there is no isolation to re-mill")?;
+            let o = cam::remill(isolation, &s, area, extra).ok_or("no isolation groove crosses that area")?;
+            let (name, lines) = program_for(&d, &o, compensate)?;
+            Command::Run { id: run_key(&s, &o.id), name, lines }
         }
         Action::Pause => Command::Realtime(b'!'),
         Action::Resume => Command::Realtime(b'~'),

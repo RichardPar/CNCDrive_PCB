@@ -18,6 +18,10 @@ let jogStep = Number(localStorage.getItem('cncdrive.jogStep')) || 1;
 let spindleSpeed = null; // chosen manual speed (S)
 let jogFeed = Number(localStorage.getItem('cncdrive.jogFeed')) || 500;
 let compensate = true;
+let remillArea = null;   // [x0, y0, x1, y1] in work mm
+let picking = false;     // the next drag on the board draws it
+let remillOpen = false;
+let remillExtra = Number(localStorage.getItem('cncdrive.extra')) || 0.03;
 let runs = {};         // what has been run on this board, by operation
 let running = null;    // operation now running
 let ports = [];
@@ -683,6 +687,40 @@ function heightNote(op) {
   return `The heightmap will be applied (the surface varies by ${range.toFixed(3)} mm).`;
 }
 
+/** Cutting again, a little deeper, a part of the isolation that did not go
+ *  through: the settings that open on the isolation card. */
+function remillControls(idle) {
+  const depth = state.derived.iso_depth + remillExtra;
+  const tip = state.settings.vbit_tip;
+  const width = tip + 2 * depth * Math.tan((state.settings.vbit_angle * Math.PI) / 360);
+  const size = remillArea && `${Math.abs(remillArea[2] - remillArea[0]).toFixed(1)} × ${Math.abs(remillArea[3] - remillArea[1]).toFixed(1)} mm`;
+  return h('div', { class: 'remill' },
+    h('div', { class: 'note' }, picking
+      ? 'Drag a box on the board over the part that did not cut through.'
+      : 'Keep the V bit and XY zero as they are.'),
+    size && h('div', { class: 'note stat' }, `Area ${size}`),
+    h('label', { class: 'field' }, 'Deeper by mm',
+      h('input', {
+        type: 'number', step: 0.01, min: 0.005, max: 0.2, value: remillExtra,
+        onchange: (e) => {
+          remillExtra = Math.max(0.005, Math.min(0.2, Number(e.target.value) || 0.03));
+          localStorage.setItem('cncdrive.extra', remillExtra);
+          render();
+        },
+      })),
+    h('div', { class: 'note stat' }, `Depth ${depth.toFixed(3)} mm · cuts ${width.toFixed(3)} mm wide`),
+    h('div', { class: 'row' },
+      h('button', {
+        class: 'primary',
+        disabled: !idle || !remillArea || picking,
+        onclick: () => confirm(`Re-mill the ${size} area at ${depth.toFixed(3)} mm deep?\n\n${heightNote({ id: 'remill' })}\n\n`
+          + 'Is the same V bit fitted, with Z zeroed for it? The spindle will start.')
+          && act({ action: 'remill', area: remillArea, extra: remillExtra, compensate: compensate && !!state.heightmap }),
+      }, 'Cut this area'),
+      h('button', { onclick: () => { picking = true; $('view2d').click(); render(); } }, 'Select again'),
+      h('button', { onclick: () => { remillOpen = picking = false; remillArea = null; render(); } }, 'Close')));
+}
+
 /** The operations in machining order, each showing where it stands. */
 function runList(idle) {
   const ops = job?.operations || [];
@@ -693,7 +731,9 @@ function runList(idle) {
   const card = (op, i) => {
     const mark = runs[op.id];
     let [kind, label] = ['waiting', 'Not run'];
-    if (op.id === running) [kind, label] = ['running', 'Running…'];
+    const iso = op.id === 'isolation';
+    const again = runs.remill;
+    if (op.id === running || (iso && running === 'remill')) [kind, label] = ['running', 'Running…'];
     else if (mark?.done) [kind, label] = ['done', `✓ Done ${time(mark.at)}`];
     else if (mark) [kind, label] = ['stopped', `✗ Stopped at ${mark.percent}%`];
     else if (op === next) [kind, label] = ['next', '▶ Next'];
@@ -705,12 +745,18 @@ function runList(idle) {
         h('span', { class: 'name' }, `${i + 1}. ${op.name}`),
         h('span', { class: 'badge' }, label)),
       h('div', { class: 'note' }, `Fit: ${op.tool}`),
-      op.id === running && h('progress', { id: 'run-progress', max: 1, value: 0 }),
-      h('button', {
-        disabled: !idle,
-        onclick: () => confirm(`${question}\n\n${heightNote(op)}\n\nIs the ${op.tool} fitted and Z zeroed for it? The spindle will start.`)
-          && act({ action: 'run', op: op.id, compensate: compensate && !!state.heightmap }),
-      }, mark ? 'Run again' : 'Run'));
+      iso && again && h('div', { class: 'note stat' }, again.done ? '✓ Area re-milled' : `✗ Re-mill stopped at ${again.percent}%`),
+      (op.id === running || (iso && running === 'remill')) && h('progress', { id: 'run-progress', max: 1, value: 0 }),
+      h('div', { class: 'row' },
+        h('button', {
+          disabled: !idle,
+          onclick: () => confirm(`${question}\n\n${heightNote(op)}\n\nIs the ${op.tool} fitted and Z zeroed for it? The spindle will start.`)
+            && act({ action: 'run', op: op.id, compensate: compensate && !!state.heightmap }),
+        }, mark ? 'Run again' : 'Run'),
+        iso && !remillOpen && h('button', {
+          onclick: () => { remillOpen = picking = true; $('view2d').click(); render(); },
+        }, 'Re-mill area')),
+      iso && remillOpen && remillControls(idle));
   };
   return [
     h('p', { class: 'note stat' }, `${finished} of ${ops.length} done`),
@@ -729,7 +775,7 @@ function render() {
   $('tabs').replaceChildren(...TABS.map(([id, label]) =>
     h('button', {
       class: id === tab ? 'on' : '',
-      onclick: () => { tab = id; render(); },
+      onclick: () => { tab = id; picking = false; render(); },
     }, label)));
   const panel = $('panel');
   const scroll = panel.scrollTop;
@@ -737,6 +783,7 @@ function render() {
   panel.scrollTop = scroll;
   renderMachine();
   renderLayers();
+  canvas.style.cursor = picking ? 'crosshair' : '';
   for (const side of ['top', 'bottom']) $(`side-${side}`).classList.toggle('on', state.settings.side === side);
   draw();
 }
@@ -1002,10 +1049,36 @@ function draw() {
   if (!state || !preview) return;
   if (view === '3d') return draw3d(w, ht);
   draw2d(dpr);
+  drawRemill(dpr);
   if (state.heightmap && !hidden.has('heights')) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     heatLegend(state.heightmap, ht);
   }
+}
+
+/** The area picked for re-milling, and the grooves in it that will be cut. */
+function drawRemill(dpr) {
+  if (tab !== 'milling' || !remillArea) return;
+  const [ox, oy] = toScreen(0, 0);
+  ctx.setTransform(dpr * cam.scale, 0, 0, -dpr * cam.scale, dpr * ox, dpr * oy);
+  const [x0, y0, x1, y1] = remillArea;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x0, y0, x1 - x0, y1 - y0);
+  ctx.fillStyle = '#ffffff22';
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 1.5 / cam.scale;
+  ctx.stroke();
+  ctx.clip();
+  ctx.strokeStyle = '#ffee00';
+  ctx.lineWidth = Math.max(state.derived.cut_width, 2 / cam.scale);
+  for (const path of job?.operations.find((o) => o.id === 'isolation')?.paths || []) {
+    ctx.beginPath();
+    path.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 function draw2d(dpr) {
@@ -1265,16 +1338,35 @@ function draw3d(w, ht) {
 // ---------- Canvas input ----------
 
 let drag = null;
+let corner = null; // where an area being drawn started
 canvas.addEventListener('pointerdown', (e) => {
-  drag = [e.clientX, e.clientY];
   canvas.setPointerCapture(e.pointerId);
+  if (picking && view === '2d') {
+    corner = toWorld(e.offsetX, e.offsetY);
+    remillArea = [...corner, ...corner];
+    return;
+  }
+  drag = [e.clientX, e.clientY];
 });
-canvas.addEventListener('pointerup', () => { drag = null; });
-canvas.addEventListener('pointercancel', () => { drag = null; });
+const release = () => {
+  drag = null;
+  if (!corner) return;
+  corner = null;
+  // A click without a drag selects nothing.
+  if (Math.abs(remillArea[2] - remillArea[0]) < 0.5 || Math.abs(remillArea[3] - remillArea[1]) < 0.5) remillArea = null;
+  else picking = false;
+  render();
+};
+canvas.addEventListener('pointerup', release);
+canvas.addEventListener('pointercancel', release);
 canvas.addEventListener('pointermove', (e) => {
   if (view === '2d') {
     const [x, y] = toWorld(e.offsetX, e.offsetY);
     $('cursor').textContent = `X ${x.toFixed(2)}  Y ${y.toFixed(2)}`;
+  }
+  if (corner) {
+    remillArea = [...corner, ...toWorld(e.offsetX, e.offsetY)];
+    draw();
   }
   if (!drag) return;
   const [dx, dy] = [e.clientX - drag[0], e.clientY - drag[1]];

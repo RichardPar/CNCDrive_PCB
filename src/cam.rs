@@ -407,6 +407,69 @@ fn in_steps(path: &[P3], steps: u32) -> Vec<P3> {
         .collect()
 }
 
+/// Cut again, `extra` mm deeper, the parts of the isolation grooves inside
+/// `area` (opposite corners). `None` if no groove crosses it.
+pub fn remill(isolation: &Operation, s: &Settings, area: [f64; 4], extra: f64) -> Option<Operation> {
+    let [x0, y0, x1, y1] = area;
+    let (lo, hi) = ([x0.min(x1), y0.min(y1)], [x0.max(x1), y0.max(y1)]);
+    let depth = s.iso_depth();
+    let z = -(depth + extra);
+    let mut paths: Vec<Vec<P3>> = Vec::new();
+    for path in &isolation.paths {
+        for w in path.windows(2) {
+            // Each groove once: only the laps at full depth.
+            if (w[0][2] + depth).abs() > 1e-9 || (w[1][2] + depth).abs() > 1e-9 {
+                continue;
+            }
+            let Some((a, b)) = clip([w[0][0], w[0][1]], [w[1][0], w[1][1]], lo, hi) else { continue };
+            let (a, b) = ([a[0], a[1], z], [b[0], b[1], z]);
+            match paths.last_mut() {
+                Some(p) if p.last() == Some(&a) => p.push(b),
+                _ => paths.push(vec![a, b]),
+            }
+        }
+    }
+    if paths.is_empty() {
+        return None;
+    }
+    let mut o = Operation {
+        id: "remill".into(),
+        name: format!("Re-mill area, {extra} mm deeper"),
+        paths,
+        drills: Vec::new(),
+        ..isolation.clone()
+    };
+    estimate(&mut o, s);
+    Some(o)
+}
+
+/// The part of the segment `a`–`b` inside the rectangle `lo`–`hi`.
+fn clip(a: Pt, b: Pt, lo: Pt, hi: Pt) -> Option<(Pt, Pt)> {
+    let (mut from, mut to) = (0.0_f64, 1.0_f64);
+    for i in 0..2 {
+        let d = b[i] - a[i];
+        if d.abs() < 1e-12 {
+            if a[i] < lo[i] || a[i] > hi[i] {
+                return None;
+            }
+            continue;
+        }
+        let (p, q) = ((lo[i] - a[i]) / d, (hi[i] - a[i]) / d);
+        from = from.max(p.min(q));
+        to = to.min(p.max(q));
+    }
+    if to - from <= 1e-9 {
+        return None;
+    }
+    // Keep the ends exact, so that neighbouring pieces still join.
+    let at = |t: f64| match t {
+        0.0 => a,
+        1.0 => b,
+        _ => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t],
+    };
+    Some((at(from), at(to)))
+}
+
 /// Depths of successive passes down to `total`.
 fn levels(total: f64, step: f64) -> Vec<f64> {
     let n = (total / step).ceil().max(1.0) as usize;
@@ -913,6 +976,23 @@ mod tests {
         let clearing = job.operations.iter().find(|o| o.id == "clearing").unwrap();
         let limit = 8.0 - s.clear_tool / 2.0 + 0.02;
         assert!(clearing.paths.iter().flatten().all(|q| dist([q[0], q[1]], [15.0, 15.0]) <= limit));
+    }
+
+    #[test]
+    fn remill_cuts_only_inside_the_area_and_deeper() {
+        let s = Settings::default();
+        let d = s.iso_depth();
+        // A square groove cut in two depth steps.
+        let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0], [0.0, 0.0]];
+        let mut path: Vec<P3> = square.iter().map(|p| [p[0], p[1], -d / 2.0]).collect();
+        path.extend(square.iter().map(|p| [p[0], p[1], -d]));
+        let mut iso = op("isolation", "I".into(), "V".into(), 0.1, 200.0, 60.0, &s);
+        iso.paths = vec![path];
+        let o = remill(&iso, &s, [12.0, 12.0, 5.0, -1.0], 0.04).unwrap();
+        // The right-hand half of the bottom, the right side and half the top, once.
+        let z = -(d + 0.04);
+        assert_eq!(o.paths, [vec![[5.0, 0.0, z], [10.0, 0.0, z], [10.0, 10.0, z], [5.0, 10.0, z]]]);
+        assert!(remill(&iso, &s, [3.0, 3.0, 7.0, 7.0], 0.04).is_none());
     }
 
     #[test]
