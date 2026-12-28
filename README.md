@@ -34,15 +34,15 @@ down the dog work.
 ![The first page: PCB or Flat](docs/screenshots/home.png)
 
 - **PCB**: Gerber and drill files to an isolated, drilled and cut-out board.
-- **Flat**: SVG layers to cut-outs, pockets, engraving and holes in wood, plastic or metal
+- **Flat**: SVG or DXF layers to cut-outs, pockets, engraving and holes in wood, plastic or metal
   sheet.
 
 ## Flat milling
 
 ![Flat milling of the example name plate](docs/screenshots/flat.png)
 
-- Loads an SVG and takes its named layers or top-level groups (or colours, if it has
-  neither).
+- Loads an SVG (named layers, top-level groups or colours) or an ASCII DXF (its layers).
+- Scales the drawing from its own size and turns it to any angle.
 - Gives each layer a cut (outside, inside or on the line, pocket, engrave, drill), a tool,
   a depth, a depth per pass and, for profiles, holding tabs.
 - **Wood that is not flat:** zero on the spoilboard, probe the highest point of the plank,
@@ -69,7 +69,8 @@ simulator only, not yet on a real machine.
 - Double-sided boards with pin holes for flipping.
 - Jog, zero, spindle control and job running over USB serial, with a simulator to try it out.
 - Reconnects after a lost link and offers to restore work zero.
-- Saved settings, profiles and a list of your tools.
+- Saved settings, job profiles, machine profiles (name, travel, bed size) and a list of your
+  tools.
 - Runs on a PC or a Raspberry Pi next to the machine, with optional webcam view.
 
 **Tested on a Genmitsu Prover (GRBL).** Other GRBL 1.1 machines, such as FoxAlien, use the same

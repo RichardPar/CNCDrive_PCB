@@ -174,7 +174,7 @@ function profileControls() {
     if (name && (name === active || !names.includes(name) || confirm(`Replace the profile “${name}”?`))) send('save', name);
   };
   return [
-    h('h2', {}, 'Profile'),
+    h('h2', {}, 'Job profile'),
     h('label', { class: 'field' }, 'Load profile', picker),
     h('div', { class: 'row' },
       h('button', { disabled: !active || !modified, onclick: () => send('save', active) }, 'Save'),
@@ -224,9 +224,7 @@ const PANELS = {
       setting('Centre on blank', 'center'),
       !s.center && number('Offset X mm', 'offset_x', 0.5),
       !s.center && number('Offset Y mm', 'offset_y', 0.5),
-      h('h2', {}, 'CNC table'),
-      number('Table X mm', 'travel_x', 1),
-      number('Table Y mm', 'travel_y', 1),
+      ...machineProfile(),
       setting('Blank centred on table', 'bed_center'),
       !s.bed_center && number('Blank from left mm', 'bed_x', 1),
       !s.bed_center && number('Blank from front mm', 'bed_y', 1),
@@ -319,7 +317,6 @@ const PANELS = {
 
       h('h2', {}, 'Machine'),
       number('Safe Z mm', 'safe_z', 0.5),
-      number('Travel Z mm', 'travel_z', 1),
       note('Drilling and cutout go right through the board. Fit a sacrificial layer under it.'),
     ];
   },

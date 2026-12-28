@@ -148,6 +148,51 @@ struct Saved {
     tools: Option<Vec<Tool>>,
     /// The flat milling stock and what each layer name is set to do.
     flat: FlatSettings,
+    /// Never empty once opened; `machine` names the one in use.
+    machines: Vec<MachineProfile>,
+    machine: String,
+}
+
+const MAX_MACHINES: usize = 20;
+const FIRST_MACHINE: &str = "Genmitsu Prover";
+
+/// One CNC machine: its name and size.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MachineProfile {
+    pub name: String,
+    pub travel_x: f64,
+    pub travel_y: f64,
+    pub travel_z: f64,
+    #[serde(default)]
+    pub bed_width: f64,
+    #[serde(default)]
+    pub bed_height: f64,
+}
+
+impl MachineProfile {
+    fn of(name: &str, s: &Settings) -> Self {
+        MachineProfile {
+            name: name.into(),
+            travel_x: s.travel_x,
+            travel_y: s.travel_y,
+            travel_z: s.travel_z,
+            bed_width: s.bed_width,
+            bed_height: s.bed_height,
+        }
+    }
+
+    fn apply(&self, s: &mut Settings) {
+        (s.travel_x, s.travel_y, s.travel_z) = (self.travel_x, self.travel_y, self.travel_z);
+        (s.bed_width, s.bed_height) = (self.bed_width, self.bed_height);
+    }
+}
+
+fn check_name(name: &str) -> Result<&str, String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 40 || name.chars().any(char::is_control) {
+        return Err("a name needs 1 to 40 characters".into());
+    }
+    Ok(name)
 }
 
 impl Saved {
@@ -184,6 +229,7 @@ impl Store {
         store.saved.version = VERSION;
         let Some(path) = store.file.clone() else {
             store.equip_bits();
+            store.settle_machine();
             return store;
         };
         match std::fs::read(&path) {
@@ -250,7 +296,89 @@ impl Store {
             }
         }
         store.equip_bits();
+        store.settle_machine();
         store
+    }
+
+    /// Make sure a machine is chosen and that the last settings are for it.
+    fn settle_machine(&mut self) {
+        self.saved.machines.retain(|m| {
+            let mut s = Settings::default();
+            m.apply(&mut s);
+            s.validate().is_ok() && check_name(&m.name).is_ok()
+        });
+        if self.saved.machines.is_empty() {
+            // Carry over a table size set before machines had profiles.
+            self.saved.machines.push(MachineProfile::of(FIRST_MACHINE, &self.saved.last));
+        }
+        if !self.saved.machines.iter().any(|m| m.name == self.saved.machine) {
+            self.saved.machine = self.saved.machines[0].name.clone();
+        }
+        let mut last = self.saved.last.clone();
+        self.current_machine().apply(&mut last);
+        self.saved.last = last;
+    }
+
+    fn current_machine(&self) -> &MachineProfile {
+        let m = &self.saved.machines;
+        m.iter().find(|m| m.name == self.saved.machine).unwrap_or(&m[0])
+    }
+
+    pub fn machines(&self) -> impl Iterator<Item = &str> {
+        self.saved.machines.iter().map(|m| m.name.as_str())
+    }
+
+    pub fn machine(&self) -> &str {
+        &self.saved.machine
+    }
+
+    /// A new machine, starting with the sizes now in use.
+    pub fn add_machine(&mut self, name: &str, current: &Settings) -> Result<(), String> {
+        let name = check_name(name)?;
+        if self.machines().any(|n| n == name) {
+            return Err("there is already a machine of that name".into());
+        }
+        if self.saved.machines.len() >= MAX_MACHINES {
+            return Err("too many machines; delete one first".into());
+        }
+        self.saved.machines.push(MachineProfile::of(name, current));
+        self.saved.machine = name.into();
+        self.write();
+        self.problem.clone().map_or(Ok(()), Err)
+    }
+
+    pub fn rename_machine(&mut self, name: &str) -> Result<(), String> {
+        let name = check_name(name)?;
+        if name != self.saved.machine && self.machines().any(|n| n == name) {
+            return Err("there is already a machine of that name".into());
+        }
+        let old = std::mem::replace(&mut self.saved.machine, name.into());
+        if let Some(m) = self.saved.machines.iter_mut().find(|m| m.name == old) {
+            m.name = name.into();
+        }
+        self.write();
+        self.problem.clone().map_or(Ok(()), Err)
+    }
+
+    /// `current` with the chosen machine's sizes, which becomes the one in use.
+    pub fn select_machine(&mut self, name: &str, mut current: Settings) -> Result<Settings, String> {
+        let m = self.saved.machines.iter().find(|m| m.name == name).ok_or("no such machine")?;
+        m.apply(&mut current);
+        self.saved.machine = name.into();
+        self.saved.last = current.clone();
+        self.write();
+        Ok(current)
+    }
+
+    /// Delete the machine in use and change to the first of the others.
+    pub fn delete_machine(&mut self, current: Settings) -> Result<Settings, String> {
+        if self.saved.machines.len() < 2 {
+            return Err("there must be at least one machine".into());
+        }
+        let gone = self.saved.machine.clone();
+        self.saved.machines.retain(|m| m.name != gone);
+        let next = self.saved.machines[0].name.clone();
+        self.select_machine(&next, current)
     }
 
     /// Fill in settings for bits that have none, from those last used.
@@ -298,6 +426,7 @@ impl Store {
     pub fn modified(&self, current: &Settings) -> bool {
         self.active().and_then(|n| self.saved.profiles.get(n)).is_some_and(|p| {
             let mut p = p.clone();
+            self.current_machine().apply(&mut p);
             self.sync_bits(&mut p);
             p != *current
         })
@@ -355,6 +484,11 @@ impl Store {
     pub fn remember(&mut self, current: &Settings) {
         if self.saved.last != *current {
             self.saved.last = current.clone();
+            // Sizes are edited in place: they belong to the machine in use.
+            let name = self.saved.machine.clone();
+            if let Some(m) = self.saved.machines.iter_mut().find(|m| m.name == name) {
+                *m = MachineProfile::of(&name, current);
+            }
             self.write();
         }
     }
@@ -374,9 +508,11 @@ impl Store {
         self.problem.clone().map_or(Ok(()), Err)
     }
 
-    /// The settings of a profile, which becomes the active one.
+    /// The settings of a profile, which becomes the active one. The machine
+    /// stays the one in use.
     pub fn load_profile(&mut self, name: &str) -> Result<Settings, String> {
-        let s = self.saved.profiles.get(name).cloned().ok_or("no such profile")?;
+        let mut s = self.saved.profiles.get(name).cloned().ok_or("no such profile")?;
+        self.current_machine().apply(&mut s);
         self.saved.active = Some(name.into());
         self.saved.last = s.clone();
         self.write();
@@ -439,6 +575,36 @@ mod tests {
         again.delete_profile("Fine pitch").unwrap();
         assert_eq!(Store::open(Some(d.clone())).names().count(), 0);
         assert!(again.save_profile("  ", &fine).is_err());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn machines_are_kept_and_the_last_used_returns() {
+        let d = dir("machines");
+        std::fs::create_dir_all(&d).unwrap();
+        // A table size set before machines existed.
+        std::fs::write(d.join("settings.json"), r#"{"version":4,"last":{"travel_x":280,"travel_y":170}}"#).unwrap();
+        let mut store = Store::open(Some(d.clone()));
+        assert_eq!(store.machines().collect::<Vec<_>>(), [FIRST_MACHINE]);
+        assert_eq!(store.last().travel_x, 280.0);
+        store.save_profile("job", &store.last()).unwrap();
+
+        store.add_machine(" Big one ", &store.last()).unwrap();
+        store.remember(&Settings { travel_x: 800.0, bed_width: 900.0, ..store.last() });
+        // Loading a job does not change the machine, or count as changing it.
+        let job = store.load_profile("job").unwrap();
+        assert_eq!((job.travel_x, job.bed_width, store.modified(&job)), (800.0, 900.0, false));
+
+        let mut again = Store::open(Some(d.clone()));
+        assert_eq!((again.machine(), again.last().travel_x), ("Big one", 800.0));
+        let small = again.select_machine(FIRST_MACHINE, again.last()).unwrap();
+        assert_eq!((small.travel_x, small.bed_width), (280.0, 0.0));
+        assert!(again.add_machine(FIRST_MACHINE, &small).is_err());
+        assert!(again.rename_machine("Big one").is_err());
+        again.rename_machine("Prover").unwrap();
+        assert_eq!(again.delete_machine(small).unwrap().travel_x, 800.0);
+        assert!(again.delete_machine(again.last()).is_err());
+        assert_eq!(Store::open(Some(d.clone())).machines().collect::<Vec<_>>(), ["Big one"]);
         std::fs::remove_dir_all(d).unwrap();
     }
 

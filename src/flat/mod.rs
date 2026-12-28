@@ -2,6 +2,7 @@
 //! it, and where the drawing sits.
 
 pub mod cam;
+pub mod dxf;
 pub mod svg;
 
 use crate::geom::{Bounds, Pt};
@@ -105,8 +106,10 @@ pub struct FlatSettings {
     /// Where the lower-left corner of the drawn shapes goes.
     pub offset_x: f64,
     pub offset_y: f64,
-    /// Quarter turns anticlockwise, in degrees.
-    pub rotation: u32,
+    /// Anticlockwise, in degrees.
+    pub rotation: f64,
+    /// Size on the material over size as drawn.
+    pub scale: f64,
     /// Thickness of the plate used when probing Z zero; 0 for metal stock.
     pub plate: f64,
     /// By layer name, so that loading a drawing again restores them.
@@ -123,7 +126,8 @@ impl Default for FlatSettings {
             breakthrough: 0.3,
             offset_x: 5.0,
             offset_y: 5.0,
-            rotation: 0,
+            rotation: 0.0,
+            scale: 1.0,
             plate: 0.0,
             layers: BTreeMap::new(),
         }
@@ -142,9 +146,8 @@ impl FlatSettings {
         check("offset X", self.offset_x, -3000.0, 3000.0)?;
         check("offset Y", self.offset_y, -3000.0, 3000.0)?;
         check("touch plate thickness", self.plate, 0.0, 30.0)?;
-        if ![0, 90, 180, 270].contains(&self.rotation) {
-            return Err("rotation must be 0, 90, 180 or 270".into());
-        }
+        check("rotation", self.rotation, 0.0, 360.0)?;
+        check("scale", self.scale, 0.01, 100.0)?;
         if self.layers.len() > MAX_REMEMBERED {
             return Err("too many layers remembered".into());
         }
@@ -169,14 +172,19 @@ impl FlatSettings {
     }
 }
 
-/// The drawing turned and moved onto the stock: the paths of each layer, and
+/// The drawing scaled, turned and moved onto the stock: the paths of each layer, and
 /// the area they cover.
 pub fn place(drawing: &Drawing, s: &FlatSettings) -> (Vec<Vec<Path>>, Option<Bounds>) {
-    let turn = |p: Pt| match s.rotation {
-        90 => [-p[1], p[0]],
-        180 => [-p[0], -p[1]],
-        270 => [p[1], -p[0]],
-        _ => p,
+    // Exact for quarter turns, which are the usual ones.
+    let (sin, cos) = match s.rotation {
+        90.0 => (1.0, 0.0),
+        180.0 => (0.0, -1.0),
+        270.0 => (-1.0, 0.0),
+        r => r.to_radians().sin_cos(),
+    };
+    let turn = |p: Pt| {
+        let [x, y] = [p[0] * s.scale, p[1] * s.scale];
+        [x * cos - y * sin, x * sin + y * cos]
     };
     let mut layers: Vec<Vec<Path>> = drawing
         .layers

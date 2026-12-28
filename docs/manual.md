@@ -2,7 +2,7 @@
 
 CNCDrive runs a GRBL 1.1 machine from a web page. It has two modes, chosen on the first
 page: **PCB**, which takes you from a KiCad design to a finished board, and **Flat**, which
-cuts shapes from an SVG drawing into sheet material. For installing the program, see the
+cuts shapes from an SVG or DXF drawing into sheet material. For installing the program, see the
 [README](../README.md#getting-started).
 
 ![The first page](screenshots/home.png)
@@ -16,6 +16,7 @@ The CNCDrive logo at the top of either mode takes you back to the first page.
 - [Double-sided boards](#double-sided-boards)
 - [Flat milling](#flat-milling)
 - [When something goes wrong](#when-something-goes-wrong)
+- [Machines](#machines)
 - [Settings and profiles](#settings-and-profiles)
 
 ## Before you start
@@ -62,7 +63,8 @@ thickness** (the nominal figure, copper included).
 **Work zero, X0 Y0, is the lower-left corner of the blank.** **Side to mill** starts at
 **Bottom (mirrored)**, the usual choice for a single-sided board.
 
-**CNC table** only affects the drawing. The 10 mm grid is there for scale.
+**CNC machine** holds your machine's name and size (see
+[Machines](#machines)). The 10 mm grid is there for scale.
 
 ### 2. Load the design
 
@@ -227,7 +229,14 @@ zero set well above the material.
 
 ### Draw it
 
-Put the shapes that are to be cut the same way on one layer (Inkscape) or in one top-level
+Flat takes **SVG** and **ASCII DXF** files.
+
+**DXF:** its layers are used as they are. Lines and arcs that meet end to end are joined into
+outlines. Lines, arcs, circles, ellipses, polylines, splines and blocks are read; text,
+dimensions and hatches are skipped. A file that does not state its units is taken to be in
+millimetres. Layers that are switched off or frozen are marked as hidden.
+
+**SVG:** put the shapes that are to be cut the same way on one layer (Inkscape) or in one top-level
 group (other programs). A drawing with neither is split by colour.
 
 - Set the page size in millimetres, so that the size is read correctly.
@@ -253,8 +262,11 @@ X0 Y0 is the lower-left corner of the material.
 
 ### 2. Design
 
-Drop in the SVG and **check the size shown** against what you drew. Set where the shapes go
-with **From left edge** and **From front edge**, and turn them if needed.
+Drop in the drawing and **check the size shown** against what you drew. To make it bigger or
+smaller, give a **Scale %**, or the **Width** or **Height** wanted. Turn it with the
+**⟲ Rotate** and **⟳ Rotate** buttons, or type any angle in **Rotation**. **As drawn** goes
+back to the original, as does loading a drawing again. Set where the shapes go with **From
+left edge** and **From front edge**.
 
 ### 3. Layers
 
@@ -362,9 +374,19 @@ error CNCDrive offers to **Restore** work zero. Restore only if the head has not
 or bumped, then check with **Go to XY zero** (bit well clear of the board) and probe Z
 again.
 
+## Machines
+
+The first tab of both modes has **CNC machine**: a name, the **Travel** in X, Y and Z (how
+far the tool can move) and the **Bed** width and depth. The travel limits what may be run;
+the bed is only drawn, centred under the travel.
+
+**New…** adds a machine, starting with the sizes on screen, and changes you then make belong
+to the machine chosen. The one used last is chosen again at the next start. Changing machine
+discards probed heightmaps. Loading a job profile leaves the machine as it is.
+
 ## Settings and profiles
 
-Settings are saved as you change them. **1 · Board → Profile** saves and loads named sets of
+Settings are saved as you change them. **1 · Board → Job profile** saves and loads named sets of
 settings, for different materials or bits.
 
 The spindle can be run by hand from the right-hand column. **Reverse** works only if your

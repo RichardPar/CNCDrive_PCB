@@ -1,8 +1,8 @@
 //! The flat milling part of the API.
 
-use super::{Api, App, Data, RunMark, map_id, program_for};
+use super::{Api, App, Data, RunMark, machine_list, map_id, program_for};
 use crate::flat::svg::{self, Drawing, as_circle};
-use crate::flat::{FlatSettings, Zero, cam, place};
+use crate::flat::{FlatSettings, Zero, cam, dxf, place};
 use crate::heightmap::{Grid, HeightMap};
 use crate::project::Settings;
 use crate::store::Store;
@@ -94,13 +94,15 @@ pub(super) fn level_grid(d: &Data) -> Result<Grid, String> {
 }
 
 async fn state(State(app): State<App>) -> Json<Value> {
-    let (settings, tools, flat, design, revision, map) = {
+    let (settings, tools, flat, design, revision, map, machines) = {
         let mut d = app.lock();
         d.collect();
-        (d.settings.clone(), d.store.tools(), d.flat.settings.clone(), d.flat.design.clone(), d.flat.revision, d.flat.map.clone())
+        (d.settings.clone(), d.store.tools(), d.flat.settings.clone(), d.flat.design.clone(), d.flat.revision, d.flat.map.clone(), machine_list(&d.store))
     };
     let design = design.map(|(name, drawing)| {
         let (placed, bounds) = place(&drawing, &flat);
+        // The size of the shapes as drawn, to scale from.
+        let drawn = place(&drawing, &FlatSettings { scale: 1.0, rotation: 0.0, ..flat.clone() }).1;
         let layers: Vec<Value> = drawing
             .layers
             .iter()
@@ -121,11 +123,12 @@ async fn state(State(app): State<App>) -> Json<Value> {
         json!({
             "name": name, "width": drawing.width, "height": drawing.height,
             "warnings": drawing.warnings, "layers": layers, "bounds": bounds,
+            "drawn": drawn.map(|b| [b.width(), b.height()]),
         })
     });
     Json(json!({
         "settings": settings, "tools": tools, "flat": flat, "design": design, "revision": revision,
-        "heightmap": map, "map": map_id(map.as_ref()),
+        "heightmap": map, "map": map_id(map.as_ref()), "machines": machines,
     }))
 }
 
@@ -144,9 +147,11 @@ async fn set_settings(State(app): State<App>, Json(mut new): Json<FlatSettings>)
     let new_stock = (old.width, old.height, old.thickness) != (new.width, new.height, new.thickness);
     // Levels hold for one sheet, probed from a zero on its top.
     let new_sheet = new_stock || old.zero != new.zero;
+    let reshaped = (old.scale, old.rotation) != (new.scale, new.rotation);
     // The touch plate is used in probing only: the toolpaths still stand.
     let same_paths = FlatSettings { plate: new.plate, ..old.clone() } == new;
-    if new_stock {
+    // Marks no longer apply to different material, or different shapes on it.
+    if new_stock || reshaped {
         d.flat.runs.clear();
     }
     if new_sheet {
@@ -168,13 +173,18 @@ struct NewDrawing {
 
 async fn load(State(app): State<App>, Json(f): Json<NewDrawing>) -> Api<Json<Value>> {
     let (name, drawing) = tokio::task::spawn_blocking(move || {
-        svg::parse(&f.content).map(|d| (f.name.clone(), d)).map_err(|e| format!("{}: {e}", f.name))
+        let read = if f.name.to_ascii_lowercase().ends_with(".dxf") { dxf::parse } else { svg::parse };
+        read(&f.content).map(|d| (f.name.clone(), d)).map_err(|e| format!("{}: {e}", f.name))
     })
     .await
     .map_err(|_| "the file could not be parsed")??;
     let mut d = app.lock();
     d.collect();
     d.flat.design = Some((name, Arc::new(drawing)));
+    // A new drawing starts at its own size, the right way up.
+    let settings = FlatSettings { scale: 1.0, rotation: 0.0, ..d.flat.settings.clone() };
+    d.store.remember_flat(&settings);
+    d.flat.settings = settings;
     d.flat.runs.clear();
     d.flat.changed();
     Ok(Json(json!({})))

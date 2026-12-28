@@ -112,6 +112,11 @@ pub struct Settings {
     pub travel_x: f64,
     pub travel_y: f64,
     pub travel_z: f64,
+    /// Size of the machine's bed; 0 where it is no more than the travel.
+    #[serde(default)]
+    pub bed_width: f64,
+    #[serde(default)]
+    pub bed_height: f64,
     /// Where the blank sits on the table. Only used to draw it.
     pub bed_center: bool,
     pub bed_x: f64,
@@ -181,6 +186,8 @@ impl Default for Settings {
             travel_x: 300.0,
             travel_y: 180.0,
             travel_z: 45.0,
+            bed_width: 0.0,
+            bed_height: 0.0,
             bed_center: true,
             bed_x: 10.0,
             bed_y: 10.0,
@@ -246,6 +253,8 @@ impl Settings {
             ("safe Z", self.safe_z, 0.5, 30.0),
             ("travel X", self.travel_x, 10.0, 3000.0),
             ("travel Y", self.travel_y, 10.0, 3000.0),
+            ("bed width", self.bed_width, 0.0, 3000.0),
+            ("bed height", self.bed_height, 0.0, 3000.0),
             ("position on table X", self.bed_x, 0.0, 3000.0),
             ("position on table Y", self.bed_y, 0.0, 3000.0),
             ("travel Z", self.travel_z, 5.0, 500.0),

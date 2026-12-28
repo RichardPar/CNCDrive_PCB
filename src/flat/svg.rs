@@ -8,8 +8,9 @@ use std::collections::BTreeMap;
 use svgtypes::{Color, Length, LengthUnit, PointsParser, SimplePathSegment, SimplifyingPathParser, Transform, ViewBox};
 
 const INKSCAPE: &str = "http://www.inkscape.org/namespaces/inkscape";
-/// Furthest a straight piece may stray from the curve it stands for, mm.
-const TOLERANCE: f64 = 0.02;
+/// Furthest a straight piece may stray from the curve it stands for, mm at the
+/// size drawn. Fine enough that a drawing scaled up stays smooth.
+pub(super) const TOLERANCE: f64 = 0.005;
 const MAX_BYTES: usize = 8 << 20;
 const MAX_NODES: u32 = 200_000;
 const MAX_DEPTH: usize = 100;
@@ -486,7 +487,7 @@ pub fn as_circle(path: &Path) -> Option<(Pt, f64)> {
     let round = (0..p.len()).all(|i| {
         let (a, b) = (p[i], p[(i + 1) % p.len()]);
         let middle = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
-        (dist(a, centre) - r).abs() <= slack && (dist(middle, centre) - r).abs() <= slack + TOLERANCE
+        (dist(a, centre) - r).abs() <= slack && (dist(middle, centre) - r).abs() <= slack + 0.03
     });
     round.then_some((centre, r))
 }

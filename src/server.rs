@@ -322,6 +322,7 @@ pub fn router(access: Access, sim_speed: f64, data_dir: Option<PathBuf>) -> (Rou
         .route("/api/state", get(state))
         .route("/api/settings", put(set_settings))
         .route("/api/profiles", post(profile_action))
+        .route("/api/machines", post(machine_profile))
         .route("/api/tools", put(set_tools))
         .route("/api/files", post(add_file))
         .route("/api/archive", post(add_archive))
@@ -424,6 +425,7 @@ async fn state(State(app): State<App>) -> Json<Value> {
             "problem": d.store.problem,
         },
         "fresh": d.store.fresh,
+        "machines": machine_list(&d.store),
         "tools": d.store.tools(),
         "files": files,
         "heightmap": d.heightmap,
@@ -478,6 +480,37 @@ async fn profile_action(State(app): State<App>, Json(a): Json<ProfileAction>) ->
         ProfileAction::Delete(name) => d.store.delete_profile(&name)?,
     }
     Ok(Json(json!({})))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", content = "name", rename_all = "snake_case")]
+enum MachineAction {
+    Add(String),
+    Rename(String),
+    Select(String),
+    Delete,
+}
+
+async fn machine_profile(State(app): State<App>, Json(a): Json<MachineAction>) -> Api<Json<Value>> {
+    let mut d = app.lock();
+    d.collect();
+    let current = d.settings.clone();
+    let chosen = match a {
+        MachineAction::Add(name) => return Ok(d.store.add_machine(&name, &current).map(|()| Json(json!({})))?),
+        MachineAction::Rename(name) => return Ok(d.store.rename_machine(&name).map(|()| Json(json!({})))?),
+        MachineAction::Select(name) => d.store.select_machine(&name, current)?,
+        MachineAction::Delete => d.store.delete_machine(current)?,
+    };
+    d.apply(chosen);
+    // Levels probed on one machine say nothing about another.
+    d.heightmap = None;
+    d.flat.map = None;
+    Ok(Json(json!({})))
+}
+
+/// The machines that can be chosen, for the pages.
+fn machine_list(store: &Store) -> Value {
+    json!({ "names": store.machines().collect::<Vec<_>>(), "active": store.machine() })
 }
 
 #[derive(Deserialize)]

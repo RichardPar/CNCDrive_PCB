@@ -110,7 +110,7 @@ const saveFlat = guard(async (patch) => {
 const saveLayer = (layer, patch) => saveFlat({ layers: { ...state.flat.layers, [layer.name]: { ...layer.settings, ...patch } } });
 
 const loadDrawing = guard(async (file) => {
-  if (!/\.svg$/i.test(file.name)) throw new Error('Choose an SVG file. Other formats can be saved as SVG from a drawing program.');
+  if (!/\.(svg|dxf)$/i.test(file.name)) throw new Error('Choose an SVG or DXF file.');
   await api('flat/files', 'POST', { name: file.name, content: await file.text() });
   await refresh();
   fit();
@@ -137,6 +137,23 @@ const flatNumber = (label, key, step) => field(label, state.flat[key], step, (v)
 
 /** The bits that can do a cut, in list order, best kind first. */
 const toolsFor = (cut) => (SUITS[cut] || []).flatMap(ofKind);
+
+/** Scaling from the size as drawn, by percentage or by the size wanted. */
+function sizeControls(d) {
+  const scale = state.flat.scale;
+  const [w, ht] = d.drawn;
+  const to = (factor) => Number.isFinite(factor) && factor > 0 && saveFlat({ scale: factor });
+  const size = (label, drawn) => drawn > 0 && field(label, +(drawn * scale).toFixed(3), 1, (v) => to(v / drawn));
+  return [
+    h('h2', {}, 'Size'),
+    h('p', { class: 'note stat' }, `As drawn ${w.toFixed(1)} × ${ht.toFixed(1)} mm`),
+    field('Scale %', +(scale * 100).toFixed(3), 1, (v) => to(v / 100)),
+    size('Width mm', w),
+    size('Height mm', ht),
+    h('button', { disabled: scale === 1 && !state.flat.rotation, onclick: () => saveFlat({ scale: 1, rotation: 0 }) }, 'As drawn'),
+    note('Width and height are those of the shapes before turning, and change together. Tools keep their size.'),
+  ];
+}
 
 function layerCard(layer, i) {
   const s = layer.settings;
@@ -204,10 +221,7 @@ const PANELS = {
         number('Level point spacing mm', 'probe_spacing', 1),
         note('“Probe levels”, on the right once connected, maps a metal sheet that is not flat.'),
       ],
-      h('h2', {}, 'CNC table'),
-      number('Table X mm', 'travel_x', 1),
-      number('Table Y mm', 'travel_y', 1),
-      number('Travel Z mm', 'travel_z', 1),
+      ...machineProfile(),
       number('Safe Z mm', 'safe_z', 0.5),
       setting('Material centred on table', 'bed_center'),
       !s.bed_center && number('Material from left mm', 'bed_x', 1),
@@ -218,14 +232,14 @@ const PANELS = {
 
   design() {
     const input = h('input', {
-      type: 'file', hidden: true, accept: '.svg,image/svg+xml',
+      type: 'file', hidden: true, accept: '.svg,.dxf,image/svg+xml',
       onchange: (e) => e.target.files[0] && loadDrawing(e.target.files[0]),
     });
     const d = state.design;
     const b = d?.bounds;
     return [
       h('h2', {}, 'Drawing'),
-      h('div', { class: 'drop', onclick: () => input.click() }, 'Drop an SVG drawing here, or click to choose'),
+      h('div', { class: 'drop', onclick: () => input.click() }, 'Drop an SVG or DXF drawing here, or click to choose'),
       input,
       d && h('div', { class: 'card' },
         h('div', { class: 'title' }, d.name),
@@ -234,11 +248,12 @@ const PANELS = {
         h('div', { class: 'note' }, `${d.layers.length} layer${d.layers.length > 1 ? 's' : ''}: ${d.layers.map((l) => l.name).join(', ')}`),
         warnings(d.warnings),
         h('button', { onclick: guard(async () => { await api('flat/files', 'DELETE'); await refresh(); }) }, 'Remove')),
+      d?.drawn && sizeControls(d),
       h('h2', {}, 'Placement'),
       flatNumber('From left edge mm', 'offset_x', 0.5),
       flatNumber('From front edge mm', 'offset_y', 0.5),
-      select('Rotation', state.flat.rotation, [0, 90, 180, 270].map((r) => [r, `${r}°`]), (v) => saveFlat({ rotation: Number(v) })),
-      note('Check the size above against what you drew. Layers are the named layers or top-level groups of the drawing; a drawing with neither is split by colour.'),
+      field('Rotation ° (anticlockwise)', state.flat.rotation, 1, (v) => saveFlat({ rotation: ((v % 360) + 360) % 360 })),
+      note('Check the size above against what you drew. Layers are those of a DXF, or the named layers or top-level groups of an SVG; an SVG with neither is split by colour.'),
     ];
   },
 

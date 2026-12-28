@@ -103,7 +103,43 @@ const setting = (label, key) => check(label, state.settings[key], (v) => saveSet
 const warnings = (list) => (list || []).map((w) => h('div', { class: 'warn' }, w));
 const note = (text) => h('p', { class: 'note' }, text);
 
-// ---------- Panels ----------
+// ---------- Machine profiles ----------
+
+const machineProfileAction = guard(async (action, name) => {
+  try { await api('machines', 'POST', { action, name }); } finally { await refresh(); }
+  fit();
+});
+
+/** Which CNC this is, and its size. Changes are kept with the chosen machine. */
+function machineProfile() {
+  const s = state.settings;
+  const { names, active } = state.machines;
+  const ask = (action, question, offered) => {
+    const name = prompt(question, offered)?.trim();
+    if (name) machineProfileAction(action, name);
+  };
+  const bed = (label, key, travel) => h('label', { class: 'field' }, label,
+    h('input', {
+      type: 'number', step: 1, min: 0, value: s[key] || s[travel],
+      onchange: (e) => saveSettings({ [key]: Number(e.target.value) || 0 }),
+    }));
+  return [
+    h('h2', {}, 'CNC machine'),
+    select('Machine', active, names.map((n) => [n, n]), (name) => machineProfileAction('select', name)),
+    h('div', { class: 'row' },
+      h('button', { onclick: () => ask('add', 'Name of the new machine (it starts with the sizes shown):', '') }, 'New…'),
+      h('button', { onclick: () => ask('rename', 'Rename this machine to:', active) }, 'Rename…'),
+      h('button', {
+        disabled: names.length < 2,
+        onclick: () => confirm(`Delete the machine “${active}”?`) && machineProfileAction('delete'),
+      }, 'Delete')),
+    number('Travel X mm', 'travel_x', 1),
+    number('Travel Y mm', 'travel_y', 1),
+    number('Travel Z mm', 'travel_z', 1),
+    bed('Bed width mm', 'bed_width', 'travel_x'),
+    bed('Bed depth mm', 'bed_height', 'travel_y'),
+  ];
+}
 
 // ---------- Tool list ----------
 
@@ -377,11 +413,23 @@ function fitTo(x, y, w, ht, fill) {
   draw();
 }
 
-/** Show the whole table (and the blank, should it hang over). */
+/** The bed, taken to be centred under the area the tool can reach. */
+function bedRect() {
+  const s = state.settings;
+  const t = tableRect();
+  const [w, ht] = [s.bed_width || t.w, s.bed_height || t.h];
+  return { x: t.x + (t.w - w) / 2, y: t.y + (t.h - ht) / 2, w, h: ht };
+}
+
+/** Show the whole machine (and the blank, should it hang over). */
 function fit() {
   if (!state) return;
   const { w, h: ht } = stock();
-  const t = tableRect();
+  const [reach, bed] = [tableRect(), bedRect()];
+  const t = {
+    x: Math.min(reach.x, bed.x), y: Math.min(reach.y, bed.y),
+    w: Math.max(reach.w, bed.w), h: Math.max(reach.h, bed.h),
+  };
   const x0 = Math.min(t.x, 0);
   const y0 = Math.min(t.y, 0);
   fitTo(x0, y0, Math.max(t.x + t.w, w) - x0, Math.max(t.y + t.h, ht) - y0, 0.88);
@@ -455,11 +503,13 @@ function drawLabels(dpr) {
   ctx.textBaseline = 'middle';
 
   if (!hidden.has('table')) {
-    const [left, top] = toScreen(t.x, t.y + t.h);
+    const bed = bedRect();
+    const [left, top] = toScreen(Math.min(t.x, bed.x), Math.max(t.y + t.h, bed.y + bed.h));
     ctx.fillStyle = '#8b949e';
     ctx.textAlign = 'left';
     const scale = hidden.has('grid') ? '' : ` · grid ${GRID_MM} mm`;
-    ctx.fillText(`CNC table ${s.travel_x} × ${s.travel_y} mm${scale}`, left, top - 9);
+    const size = s.bed_width || s.bed_height ? ` · bed ${bed.w} × ${bed.h} mm` : '';
+    ctx.fillText(`${state.machines.active} · travel ${s.travel_x} × ${s.travel_y} mm${size}${scale}`, left, top - 9);
   }
 
   if (!hidden.has('axes')) drawAxes(t);
@@ -509,6 +559,12 @@ function drawTable(dpr, fill, edge) {
 
   const t = tableRect();
   if (!hidden.has('table')) {
+    const bed = bedRect();
+    ctx.fillStyle = '#1f242b';
+    ctx.fillRect(bed.x, bed.y, bed.w, bed.h);
+    ctx.strokeStyle = '#4a5260';
+    ctx.lineWidth = px;
+    ctx.strokeRect(bed.x, bed.y, bed.w, bed.h);
     ctx.fillStyle = '#272d35';
     ctx.fillRect(t.x, t.y, t.w, t.h);
     ctx.strokeStyle = '#6b7685';
