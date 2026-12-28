@@ -54,7 +54,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 /// Where the service manager, or else the desktop, keeps a program's settings.
 fn default_data_dir() -> Option<PathBuf> {
-    let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    data_dir_from(cfg!(windows), |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from))
+}
+
+fn data_dir_from(windows: bool, var: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+    if windows {
+        // Roaming application data, usually C:\Users\<name>\AppData\Roaming.
+        return var("APPDATA")
+            .or_else(|| var("USERPROFILE").map(|d| d.join("AppData").join("Roaming")))
+            .map(|d| d.join("cncdrive"));
+    }
     var("STATE_DIRECTORY")
         .or_else(|| var("XDG_CONFIG_HOME").map(|d| d.join("cncdrive")))
         .or_else(|| var("HOME").map(|d| d.join(".config/cncdrive")))
@@ -74,4 +83,24 @@ async fn stop_signal() {
         }
     }
     let _ = tokio::signal::ctrl_c().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_folder_suits_the_system() {
+        let env = |set: &'static [(&str, &str)]| move |name: &str| {
+            set.iter().find(|v| v.0 == name).map(|v| PathBuf::from(v.1))
+        };
+        // HOME may be set on Windows by tools such as Git; it is not where settings belong.
+        let windows = env(&[("APPDATA", "roaming"), ("HOME", "home")]);
+        assert_eq!(data_dir_from(true, windows), Some(PathBuf::from("roaming").join("cncdrive")));
+        let bare = env(&[("USERPROFILE", "me")]);
+        assert_eq!(data_dir_from(true, bare), Some(["me", "AppData", "Roaming", "cncdrive"].iter().collect()));
+        assert_eq!(data_dir_from(false, windows), Some(PathBuf::from("home").join(".config/cncdrive")));
+        assert_eq!(data_dir_from(false, env(&[("STATE_DIRECTORY", "/var/lib/cncdrive")])), Some("/var/lib/cncdrive".into()));
+        assert_eq!(data_dir_from(true, env(&[])), None);
+    }
 }

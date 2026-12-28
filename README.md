@@ -91,6 +91,15 @@ Press Ctrl-C to stop.
 To run it as a service that other computers can reach, use `sudo ./install.sh` instead. It
 works as on an ARM board, described below and needs systemd and port 80 to be free.
 
+## Running on Windows
+
+**Not yet tried on a Windows machine.** Download `cncdrive-<version>-windows-x86_64.zip`
+from the [releases page](https://github.com/RichardPar/CNCDrive_PCB/releases) and unzip it.
+
+Open a Command Prompt in that folder, run `cncdrive.exe`, open `http://127.0.0.1:8087/`, and stop it with
+Ctrl-C rather than by closing the window. The machine appears as a `COM` port, and may need the CH340 USB driver. Settings are
+kept in `%APPDATA%\cncdrive`. There is no webcam view.
+
 ## Running on an ARM board
 
 A small 64-bit ARM Linux board next to the machine, such as a Raspberry Pi, runs CNCDrive,
@@ -141,7 +150,7 @@ From a checkout on a Linux PC:
 deploy/build-pi.sh      # static 64-bit binary
 deploy/make-card.sh     # Raspberry Pi only: writes Raspberry Pi OS Lite + the app to /dev/mmcblk0 (erases it)
 deploy/update.sh user@pi-address   # later: push a new build to the Pi
-deploy/package.sh       # make the release archive in dist/ (add x86_64 for a PC)
+deploy/package.sh       # make the release archive in dist/ (add x86_64 or windows)
 ```
 
 `make-card.sh` expects the OS image in `~/Downloads/cncdrive-pi/`. A card made this way
