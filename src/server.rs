@@ -451,6 +451,8 @@ async fn state(State(app): State<App>) -> Json<Value> {
         },
         "fresh": d.store.fresh,
         "machines": machine_list(&d.store),
+        // The pins of a double-sided board should fit these.
+        "spoil_hole": d.spoil.settings.hole,
         "tools": d.store.tools(),
         "files": files,
         "heightmap": d.heightmap,
@@ -694,7 +696,10 @@ fn program_for(d: &Data, o: &Operation, top: f64, map: Option<&HeightMap>) -> Re
     {
         return Err("the heightmap does not cover this toolpath; probe again".into());
     }
-    Ok((o.name.clone(), gcode::program(o, top, s.safe_z, map)))
+    // No further above the deepest cut than the machine's Z can go.
+    let cut = o.paths.iter().flatten().map(|p| -p[2]).fold(if o.drills.is_empty() { 0.0 } else { o.drill_depth }, f64::max);
+    let lift = s.toolchange_z.min(s.travel_z - cut);
+    Ok((o.name.clone(), gcode::program(o, top, s.safe_z, lift, map)))
 }
 
 #[derive(Deserialize)]

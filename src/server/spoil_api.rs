@@ -60,6 +60,7 @@ async fn state(State(app): State<App>) -> Json<Value> {
     Json(json!({
         "settings": d.settings, "tools": d.store.tools(), "spoil": d.spoil.settings,
         "revision": d.spoil.revision, "machines": machine_list(&d.store), "job": job(&d),
+        "pin_dia": (d.settings.double_sided && d.settings.align_holes).then_some(d.settings.align_dia),
     }))
 }
 

@@ -108,6 +108,8 @@ pub struct Settings {
     pub tab_width: f64,
     pub tab_height: f64,
     pub safe_z: f64,
+    /// Lift above the work when a job ends, to get the bit out of the collet.
+    pub toolchange_z: f64,
     // Machine
     pub travel_x: f64,
     pub travel_y: f64,
@@ -140,7 +142,7 @@ impl Default for Settings {
             substrate_mm: 1.6,
             double_sided: false,
             align_holes: true,
-            align_dia: 2.0,
+            align_dia: 3.175,
             align_offset: 5.0,
             align_depth: 4.0,
             // Home-milled boards are usually single-sided, copper on the bottom.
@@ -182,6 +184,7 @@ impl Default for Settings {
             tab_width: 3.0,
             tab_height: 0.6,
             safe_z: 2.0,
+            toolchange_z: 20.0,
             // Genmitsu 3018-PRO
             travel_x: 300.0,
             travel_y: 180.0,
@@ -251,6 +254,7 @@ impl Settings {
             ("tab width", self.tab_width, 0.0, 20.0),
             ("tab height", self.tab_height, 0.0, 5.0),
             ("safe Z", self.safe_z, 0.5, 30.0),
+            ("tool change lift", self.toolchange_z, 0.0, 200.0),
             ("travel X", self.travel_x, 10.0, 3000.0),
             ("travel Y", self.travel_y, 10.0, 3000.0),
             ("bed width", self.bed_width, 0.0, 3000.0),
@@ -777,7 +781,8 @@ mod tests {
         for side in [Side::Top, Side::Bottom] {
             let s = Settings { double_sided: true, side, ..Settings::default() };
             let (at, placed) = near(&s);
-            assert_eq!(at, [3.0, 6.0]);
+            // Far enough up for a 3.175 mm pin below the board.
+            assert_eq!(at, [3.0, 6.5875]);
             assert_eq!(placed.align.len(), 2);
         }
     }

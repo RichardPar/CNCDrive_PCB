@@ -125,11 +125,32 @@ function pickVbit() {
 }
 
 /** Choose a diameter for one setting from the drills or end mills listed. */
-function pickSize(label, key, kind) {
+function pickSize(label, key, ...kinds) {
   const dia = state.settings[key];
-  return pick(label, { value: String(dia), text: toolName({ kind, dia }) },
-    ofKind(kind).map((t) => [String(t.dia), toolName(t)]),
+  return pick(label, { value: String(dia), text: toolName({ kind: kinds[0], dia }) },
+    kinds.flatMap(ofKind).map((t) => [String(t.dia), toolName(t)]),
     (v) => saveSettings({ [key]: Number(v) }));
+}
+
+/** Whether the pins differ from the holes set up for the spoilboard. */
+const pinsDiffer = () => state.settings.double_sided && state.settings.align_holes
+  && Math.abs(state.settings.align_dia - state.spoil_hole) > 0.01;
+
+/** Offer to bring the two into line, one way or the other. */
+function pinMismatch() {
+  if (!pinsDiffer()) return false;
+  const [pin, hole] = [state.settings.align_dia, state.spoil_hole];
+  return h('div', { class: 'warn' },
+    `The pins are ${pin} mm but the spoilboard holes are ${hole} mm. Use pins that fit, or drill new spoilboard holes.`,
+    h('div', { class: 'row' },
+      h('button', { onclick: () => saveSettings({ align_dia: hole }) }, `Use ${hole} mm pins`),
+      h('button', {
+        onclick: guard(async () => {
+          const spoil = (await api('spoil/state')).spoil;
+          await api('spoil/settings', 'PUT', { ...spoil, hole: pin });
+          location.href = '/spoilboard';
+        }),
+      }, `Drill new ${pin} mm holes…`)));
 }
 
 /** The one drill that makes the holes. */
@@ -212,7 +233,8 @@ const PANELS = {
       setting('Double-sided', 'double_sided'),
       s.double_sided && setting('Pin holes for flipping', 'align_holes'),
       s.double_sided && s.align_holes && [
-        pickSize('Pin / drill', 'align_dia', 'drill'),
+        pickSize('Pin / drill', 'align_dia', 'drill', 'endmill'),
+        pinMismatch(),
         number('Hole from board edge mm', 'align_offset', 0.5),
         number('Depth into spoilboard mm', 'align_depth', 0.5),
         note('Drill the pin holes before anything else and push pins in, no higher than the board. After the first side, turn the board over left-to-right onto the same pins, keep XY zero, probe again, and select the other side.'),
@@ -459,6 +481,9 @@ function runList(idle) {
     else if (mark) [kind, label] = ['stopped', `✗ Stopped at ${mark.percent}%`];
     else if (op === next) [kind, label] = ['next', '▶ Next'];
     let question = mark?.done ? `${op.name} has ALREADY been run. Run it again?` : op.name;
+    if (op.id === 'align' && pinsDiffer()) {
+      question += `\n\nNEW HOLES: these are ${state.settings.align_dia} mm, the spoilboard holes are ${state.spoil_hole} mm. This drills new ones for this size of pin.`;
+    }
     if (op.id === 'cutout' && state.settings.double_sided) question += '\n\nHave BOTH sides been isolated? Once cut out, the board cannot be flipped.';
     return h('div', { class: `card run ${kind}${op === next ? ' upnext' : ''}` },
       h('div', { class: 'title' },

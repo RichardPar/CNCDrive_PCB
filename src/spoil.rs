@@ -48,7 +48,7 @@ impl Default for SpoilSettings {
             height: 180.0,
             thickness: 12.0,
             plate: 0.0,
-            hole: 6.0,
+            hole: 3.175,
             depth: 6.0,
             step: 1.0,
             first_x: 15.0,

@@ -144,7 +144,9 @@ function machineProfile() {
     number('Travel Y mm', 'travel_y', 1),
     number('Travel Z mm', 'travel_z', 1),
     bed('Bed width mm', 'bed_width', 'travel_x'),
-    bed('Bed depth mm', 'bed_height', 'travel_y'));
+    bed('Bed depth mm', 'bed_height', 'travel_y'),
+    number('Tool change lift mm', 'toolchange_z', 1),
+    note('How far above the work the bit is left when a job ends. Lower it if Z runs into its top stop.'));
 }
 
 // ---------- Tool list ----------

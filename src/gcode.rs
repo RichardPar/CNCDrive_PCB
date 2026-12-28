@@ -7,7 +7,8 @@ use std::fmt::Write;
 
 /// Generate the program for one operation (one tool). Depths are measured from
 /// the surface, which is `top` above work zero, adjusted by `map`.
-pub fn program(o: &Operation, top: f64, safe_z: f64, map: Option<&HeightMap>) -> Vec<String> {
+/// `lift` is how far above the work the tool is left at the end, for changing it.
+pub fn program(o: &Operation, top: f64, safe_z: f64, lift: f64, map: Option<&HeightMap>) -> Vec<String> {
     let surface = |p: Pt| top + map.map_or(0.0, |m| m.at(p));
     let safe = top + safe_z + map.map_or(0.0, |m| m.max());
     let mut out = vec![
@@ -53,6 +54,11 @@ pub fn program(o: &Operation, top: f64, safe_z: f64, map: Option<&HeightMap>) ->
     }
 
     out.push("M5".into());
+    // Up out of the way before going home, never lower than between cuts.
+    let end = (top + lift).max(safe);
+    if end > safe {
+        out.push(format!("G0 Z{}", num(end)));
+    }
     out.push("G0 X0 Y0".into());
     out.push("M2".into());
     out
@@ -133,7 +139,7 @@ mod tests {
     fn follows_the_surface() {
         let grid = Grid { x0: 0.0, y0: 0.0, dx: 10.0, dy: 10.0, nx: 2, ny: 2 };
         let map = HeightMap { grid, z: vec![0.0, 0.2, 0.0, 0.2] };
-        let g = program(&op(), 0.0, 2.0, Some(&map));
+        let g = program(&op(), 0.0, 2.0, 2.0, Some(&map));
         assert!(g.contains(&"G0 Z2.2".to_string()));
         assert!(g.contains(&"G1 X4 Y0 Z-0.02".to_string()), "{g:#?}");
         assert!(g.contains(&"G1 X10 Y0 Z0.1".to_string()));
@@ -146,7 +152,7 @@ mod tests {
         o.drills = vec![[1.0, 2.0]];
         o.drill_depth = 1.9;
         o.peck = 0.8;
-        let g = program(&o, 0.0, 2.0, None);
+        let g = program(&o, 0.0, 2.0, 2.0, None);
         let plunges: Vec<_> = g.iter().filter(|l| l.starts_with("G1 Z")).collect();
         assert_eq!(plunges, ["G1 Z-0.8 F50", "G1 Z-1.6 F50", "G1 Z-1.9 F50"]);
     }
@@ -156,10 +162,17 @@ mod tests {
         let mut o = op();
         o.drills = vec![[1.0, 2.0]];
         o.drill_depth = 0.5;
-        let g = program(&o, 12.0, 2.0, None);
+        let g = program(&o, 12.0, 2.0, 2.0, None);
         assert!(g.contains(&"G0 Z14".to_string()) && g.contains(&"G1 X10 Y0 Z11.9 F200".to_string()), "{g:#?}");
         assert!(g.contains(&"G1 Z11.5 F50".to_string()));
         assert!(!g.iter().any(|l| l.contains("Z-")));
+    }
+
+    #[test]
+    fn ends_high_enough_to_change_the_bit() {
+        let g = program(&op(), 12.0, 2.0, 20.0, None);
+        let end = g.len() - 4;
+        assert_eq!(g[end..], ["M5", "G0 Z32", "G0 X0 Y0", "M2"]);
     }
 
     #[test]

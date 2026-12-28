@@ -201,6 +201,10 @@ Only the grooves inside the box are cut, in a single pass, following the heightm
 
 A new bit sits at a different height, so set Z again. Keep XY zero as it is.
 
+When a job ends the bit lifts 20 mm above the work before going back to X0 Y0, to leave room
+for the collet spanner. Change **Tool change lift** under **Machine** to suit: lower it if Z
+runs into its top stop.
+
 1. Fit the bit and jog it 1–3 mm above the board.
 2. Clip on the probe lead.
 3. Press **Probe Z zero**, then remove the clip.
@@ -211,7 +215,11 @@ surface, allowing for the heightmap at that spot.
 
 ## Double-sided boards
 
-1. Tick **Double-sided** on the Board tab. Two pin holes are added on the centre line.
+1. Tick **Double-sided** on the Board tab. Two pin holes are added on the centre line. They are
+   3.175 mm, the same as the [spoilboard holes](#spoilboard) start at, so one size of pin fits
+   both. If you change one and not the other, a warning offers to bring them into line or to
+   drill new spoilboard holes. The pins go in the holes the **Pin holes** job drills for this
+   board; they are not placed on the spoilboard grid.
 2. Run **Pin holes** first. They go into the sacrificial layer. Push in pins that stand no
    higher than the board.
 3. Probe, isolate and drill the first side.

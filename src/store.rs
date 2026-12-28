@@ -185,6 +185,12 @@ pub struct MachineProfile {
     pub bed_width: f64,
     #[serde(default)]
     pub bed_height: f64,
+    #[serde(default = "usual_lift")]
+    pub toolchange_z: f64,
+}
+
+fn usual_lift() -> f64 {
+    Settings::default().toolchange_z
 }
 
 impl MachineProfile {
@@ -196,12 +202,14 @@ impl MachineProfile {
             travel_z: s.travel_z,
             bed_width: s.bed_width,
             bed_height: s.bed_height,
+            toolchange_z: s.toolchange_z,
         }
     }
 
     fn apply(&self, s: &mut Settings) {
         (s.travel_x, s.travel_y, s.travel_z) = (self.travel_x, self.travel_y, self.travel_z);
         (s.bed_width, s.bed_height) = (self.bed_width, self.bed_height);
+        s.toolchange_z = self.toolchange_z;
     }
 }
 
