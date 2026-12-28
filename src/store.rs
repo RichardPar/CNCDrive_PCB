@@ -1,5 +1,6 @@
 //! Settings that outlive the server: the last ones used, and named profiles.
 
+use crate::flat::FlatSettings;
 use crate::project::Settings;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -32,6 +33,9 @@ pub struct Tool {
     /// How a drill is run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drill: Option<Drilling>,
+    /// How an end mill is run in flat work. PCB milling has its own settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mill: Option<Carving>,
 }
 
 /// How fast a V bit is run. Depth, passes and overlap describe the job, not the
@@ -94,6 +98,9 @@ impl Tool {
         let mut s = Settings::default();
         self.iso.inspect(|c| c.apply(&mut s));
         self.drill.inspect(|d| d.apply(&mut s));
+        if let Some(m) = self.mill {
+            (s.mill_feed, s.mill_plunge, s.spindle) = (m.feed, m.plunge, m.spindle);
+        }
         s.validate()?;
         Ok(())
     }
@@ -106,6 +113,9 @@ fn equip(tools: &mut [Tool], from: &Settings) -> bool {
         match t.kind {
             Kind::Vbit if t.iso.is_none() => t.iso = Some(Carving::of(from)),
             Kind::Drill if t.drill.is_none() => t.drill = Some(Drilling::of(from)),
+            Kind::Endmill if t.mill.is_none() => {
+                t.mill = Some(Carving { feed: from.mill_feed, plunge: from.mill_plunge, spindle: from.spindle });
+            }
             _ => continue,
         }
         changed = true;
@@ -115,7 +125,7 @@ fn equip(tools: &mut [Tool], from: &Settings) -> bool {
 
 /// What the list holds before the user changes it.
 fn starting_tools() -> Vec<Tool> {
-    let tool = |kind, dia, angle| Tool { kind, dia, angle, iso: None, drill: None };
+    let tool = |kind, dia, angle| Tool { kind, dia, angle, iso: None, drill: None, mill: None };
     vec![
         tool(Kind::Vbit, 0.1, 30.0),
         tool(Kind::Drill, 0.8, 0.0),
@@ -136,6 +146,8 @@ struct Saved {
     profiles: BTreeMap<String, Settings>,
     /// Shared by every profile. `None` until the list is first changed.
     tools: Option<Vec<Tool>>,
+    /// The flat milling stock and what each layer name is set to do.
+    flat: FlatSettings,
 }
 
 impl Saved {
@@ -184,6 +196,9 @@ impl Store {
                     saved.profiles.retain(|_, s| s.validate().is_ok());
                     if let Some(tools) = saved.tools.as_mut() {
                         tools.retain(|t| t.check().is_ok());
+                    }
+                    if saved.flat.validate().is_err() {
+                        saved.flat = FlatSettings::default();
                     }
                     if saved.last.validate().is_err() {
                         saved.last = Settings::default();
@@ -305,6 +320,9 @@ impl Store {
             if t.kind != Kind::Drill {
                 t.drill = None;
             }
+            if t.kind != Kind::Endmill {
+                t.mill = None;
+            }
         }
         equip(&mut tools, &self.saved.last);
         tools.sort_by(|a, b| a.kind.cmp(&b.kind).then(a.angle.total_cmp(&b.angle)).then(a.dia.total_cmp(&b.dia)));
@@ -321,6 +339,17 @@ impl Store {
         self.saved.tools = Some(tools);
         self.write();
         self.problem.clone().map_or(Ok(()), Err)
+    }
+
+    pub fn flat(&self) -> FlatSettings {
+        self.saved.flat.clone()
+    }
+
+    pub fn remember_flat(&mut self, current: &FlatSettings) {
+        if self.saved.flat != *current {
+            self.saved.flat = current.clone();
+            self.write();
+        }
     }
 
     pub fn remember(&mut self, current: &Settings) {
@@ -433,12 +462,12 @@ mod tests {
         let mut store = Store::open(Some(d.clone()));
         assert_eq!(store.tools().len(), 4);
         let mut tools = store.tools();
-        tools.push(Tool { kind: Kind::Drill, dia: 1.5, angle: 9.0, iso: None, drill: None });
-        tools.push(Tool { kind: Kind::Drill, dia: 0.8, angle: 0.0, iso: None, drill: None });
+        tools.push(Tool { kind: Kind::Drill, dia: 1.5, angle: 9.0, iso: None, drill: None, mill: None });
+        tools.push(Tool { kind: Kind::Drill, dia: 0.8, angle: 0.0, iso: None, drill: None, mill: None });
         store.set_tools(tools).unwrap();
         let kept = Store::open(Some(d.clone())).tools();
         assert_eq!(kept.iter().filter(|t| t.kind == Kind::Drill).map(|t| t.dia).collect::<Vec<_>>(), [0.8, 1.0, 1.5]);
-        assert!(store.set_tools(vec![Tool { kind: Kind::Vbit, dia: 0.1, angle: 0.0, iso: None, drill: None }]).is_err());
+        assert!(store.set_tools(vec![Tool { kind: Kind::Vbit, dia: 0.1, angle: 0.0, iso: None, drill: None, mill: None }]).is_err());
         std::fs::remove_dir_all(d).unwrap();
     }
 
@@ -454,7 +483,7 @@ mod tests {
 
         let mut tools = store.tools();
         let fine = Carving { feed: 80.0, ..first };
-        tools.push(Tool { kind: Kind::Vbit, dia: 0.1, angle: 20.0, iso: Some(fine), drill: None });
+        tools.push(Tool { kind: Kind::Vbit, dia: 0.1, angle: 20.0, iso: Some(fine), drill: None, mill: None });
         store.set_tools(tools).unwrap();
         let mut s = Settings { vbit_angle: 20.0, vbit_tip: 0.1, passes: 3, ..store.last() };
         store.sync_bits(&mut s);

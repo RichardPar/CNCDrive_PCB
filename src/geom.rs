@@ -132,6 +132,15 @@ pub fn union(contours: &[Contour]) -> Shapes {
     contours.to_vec().simplify_shape(FillRule::NonZero)
 }
 
+/// Shapes from nested outlines: one inside another is a hole in it, one inside
+/// that is solid again, whichever way round each was drawn.
+pub fn even_odd(contours: &[Contour]) -> Shapes {
+    if contours.is_empty() {
+        return Vec::new();
+    }
+    contours.to_vec().simplify_shape(FillRule::EvenOdd)
+}
+
 fn flatten(s: &Shapes) -> Vec<Contour> {
     s.iter().flatten().cloned().collect()
 }

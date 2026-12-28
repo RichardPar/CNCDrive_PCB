@@ -2,6 +2,7 @@ pub mod archive;
 pub mod cam;
 pub mod camera;
 pub mod excellon;
+pub mod flat;
 pub mod gcode;
 pub mod geom;
 pub mod gerber;

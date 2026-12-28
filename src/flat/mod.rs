@@ -1,0 +1,167 @@
+//! Flat milling: the stock, what each layer of a drawing should have done to
+//! it, and where the drawing sits.
+
+pub mod cam;
+pub mod svg;
+
+use crate::geom::{Bounds, Pt};
+use crate::store::Kind;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use svg::{Drawing, Path};
+
+/// Settings kept for layer names no longer in use are dropped beyond this many.
+const MAX_REMEMBERED: usize = 500;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Cut {
+    #[default]
+    Ignore,
+    /// Run round outside the line, leaving the shape its drawn size.
+    Outside,
+    /// Run round inside the line, leaving the opening its drawn size.
+    Inside,
+    /// Follow the line with the middle of the tool.
+    Online,
+    Pocket,
+    Engrave,
+    Drill,
+}
+
+/// An entry in the tool list.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ToolRef {
+    pub kind: Kind,
+    pub dia: f64,
+    #[serde(default)]
+    pub angle: f64,
+}
+
+/// What is done to one layer. Speeds belong to the tool, not here.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LayerSettings {
+    pub cut: Cut,
+    pub tool: Option<ToolRef>,
+    /// Below the top of the material, mm.
+    pub depth: f64,
+    /// Most taken in one pass, mm.
+    pub step: f64,
+    /// Sideways step between pocket passes, % of the tool diameter.
+    pub stepover: f64,
+    pub tabs: u32,
+    pub tab_width: f64,
+    pub tab_height: f64,
+}
+
+impl Default for LayerSettings {
+    fn default() -> Self {
+        LayerSettings {
+            cut: Cut::Ignore,
+            tool: None,
+            depth: 3.0,
+            step: 1.0,
+            stepover: 40.0,
+            tabs: 4,
+            tab_width: 4.0,
+            tab_height: 1.5,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FlatSettings {
+    /// The material on the table, mm.
+    pub width: f64,
+    pub height: f64,
+    pub thickness: f64,
+    /// Where the lower-left corner of the drawn shapes goes.
+    pub offset_x: f64,
+    pub offset_y: f64,
+    /// Quarter turns anticlockwise, in degrees.
+    pub rotation: u32,
+    /// Thickness of the plate used when probing Z zero; 0 for metal stock.
+    pub plate: f64,
+    /// By layer name, so that loading a drawing again restores them.
+    pub layers: BTreeMap<String, LayerSettings>,
+}
+
+impl Default for FlatSettings {
+    fn default() -> Self {
+        FlatSettings {
+            width: 200.0,
+            height: 150.0,
+            thickness: 6.0,
+            offset_x: 5.0,
+            offset_y: 5.0,
+            rotation: 0,
+            plate: 0.0,
+            layers: BTreeMap::new(),
+        }
+    }
+}
+
+impl FlatSettings {
+    pub fn validate(&self) -> Result<(), String> {
+        let check = |name: &str, v: f64, lo: f64, hi: f64| {
+            (lo..=hi).contains(&v).then_some(()).ok_or(format!("{name} must be between {lo} and {hi}"))
+        };
+        check("stock width", self.width, 5.0, 3000.0)?;
+        check("stock height", self.height, 5.0, 3000.0)?;
+        check("stock thickness", self.thickness, 0.1, 100.0)?;
+        check("offset X", self.offset_x, -3000.0, 3000.0)?;
+        check("offset Y", self.offset_y, -3000.0, 3000.0)?;
+        check("touch plate thickness", self.plate, 0.0, 30.0)?;
+        if ![0, 90, 180, 270].contains(&self.rotation) {
+            return Err("rotation must be 0, 90, 180 or 270".into());
+        }
+        if self.layers.len() > MAX_REMEMBERED {
+            return Err("too many layers remembered".into());
+        }
+        for l in self.layers.values() {
+            check("depth", l.depth, 0.05, 100.0)?;
+            check("depth per pass", l.step, 0.05, 20.0)?;
+            check("stepover", l.stepover, 5.0, 50.0)?;
+            check("tabs", l.tabs as f64, 0.0, 50.0)?;
+            check("tab width", l.tab_width, 0.0, 50.0)?;
+            check("tab height", l.tab_height, 0.0, 50.0)?;
+        }
+        Ok(())
+    }
+
+    pub fn layer(&self, name: &str) -> LayerSettings {
+        self.layers.get(name).copied().unwrap_or_default()
+    }
+}
+
+/// The drawing turned and moved onto the stock: the paths of each layer, and
+/// the area they cover.
+pub fn place(drawing: &Drawing, s: &FlatSettings) -> (Vec<Vec<Path>>, Option<Bounds>) {
+    let turn = |p: Pt| match s.rotation {
+        90 => [-p[1], p[0]],
+        180 => [-p[0], -p[1]],
+        270 => [p[1], -p[0]],
+        _ => p,
+    };
+    let mut layers: Vec<Vec<Path>> = drawing
+        .layers
+        .iter()
+        .map(|l| {
+            l.paths.iter().map(|p| Path { points: p.points.iter().map(|&q| turn(q)).collect(), closed: p.closed }).collect()
+        })
+        .collect();
+    // Hidden layers do not decide where the rest goes.
+    let points = layers.iter().zip(&drawing.layers).filter(|l| !l.1.hidden).flat_map(|l| l.0.iter());
+    let b = Bounds::of(points.flat_map(|p| p.points.iter().copied()));
+    if b.min[0] > b.max[0] {
+        return (layers, None);
+    }
+    let shift = [s.offset_x - b.min[0], s.offset_y - b.min[1]];
+    for p in layers.iter_mut().flatten().flat_map(|p| p.points.iter_mut()) {
+        *p = [p[0] + shift[0], p[1] + shift[1]];
+    }
+    let placed = Bounds { min: [s.offset_x, s.offset_y], max: [b.max[0] + shift[0], b.max[1] + shift[1]] };
+    (layers, Some(placed))
+}

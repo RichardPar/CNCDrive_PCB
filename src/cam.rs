@@ -471,7 +471,7 @@ fn clip(a: Pt, b: Pt, lo: Pt, hi: Pt) -> Option<(Pt, Pt)> {
 }
 
 /// Depths of successive passes down to `total`.
-fn levels(total: f64, step: f64) -> Vec<f64> {
+pub(crate) fn levels(total: f64, step: f64) -> Vec<f64> {
     let n = (total / step).ceil().max(1.0) as usize;
     (1..=n).map(|i| -total * i as f64 / n as f64).collect()
 }
@@ -503,7 +503,7 @@ fn drilling(holes: &[Hole], s: &Settings, job: &mut Job) {
             }
             milled.paths.push(mill_slot(h.at, to, h.dia, s, depth));
         } else if h.dia > s.mill_holes_over && h.dia > s.mill_tool {
-            milled.paths.push(mill_hole(h.at, h.dia, s, depth));
+            milled.paths.push(mill_hole(h.at, h.dia, s.mill_tool, s.mill_step, depth));
         } else {
             let bit = pick_bit(h.dia, &s.drill_bits);
             if (bit - h.dia).abs() > 0.005 {
@@ -543,15 +543,15 @@ fn drilling(holes: &[Hole], s: &Settings, job: &mut Job) {
     }
 }
 
-fn mill_hole(at: Pt, dia: f64, s: &Settings, depth: f64) -> Vec<P3> {
-    let r = (dia - s.mill_tool) / 2.0;
+pub(crate) fn mill_hole(at: Pt, dia: f64, tool: f64, step: f64, depth: f64) -> Vec<P3> {
+    let r = (dia - tool) / 2.0;
     let n = geom::arc_segments(r, TAU).max(24);
     let point = |i: usize, z: f64| {
         let a = TAU * i as f64 / n as f64;
         [at[0] + r * a.cos(), at[1] + r * a.sin(), z]
     };
     // Helical descent followed by a flat finishing circle.
-    let turns = (depth / s.mill_step).ceil() as usize;
+    let turns = (depth / step).ceil().max(1.0) as usize;
     let mut path: Vec<P3> = (0..=turns * n)
         .map(|i| point(i, -depth * i as f64 / (turns * n) as f64))
         .collect();
@@ -677,7 +677,7 @@ pub fn cutout_marks(placed: &Placed, s: &Settings) -> CutoutMarks {
     for (rings, tabs) in cutter_rings(chain_loops(&placed.outline).0, s) {
         for ring in &rings {
             // The deepest lap shows what is cut and what is left.
-            let lap = with_tabs(ring, -depth, tabs, s, depth);
+            let lap = pcb_tabs(ring, -depth, tabs, s, depth);
             let mut current: (bool, Vec<Pt>) = (false, Vec::new());
             for w in lap.windows(2) {
                 let (a, b) = ([w[0][0], w[0][1]], [w[1][0], w[1][1]]);
@@ -740,7 +740,7 @@ fn cutout(placed: &Placed, s: &Settings, job: &mut Job) {
         for c in &rings {
             let mut path = Vec::new();
             for z in levels(depth, s.mill_step) {
-                path.extend(with_tabs(c, z, tabs, s, depth));
+                path.extend(pcb_tabs(c, z, tabs, s, depth));
             }
             let extent = Bounds::of(c.iter().copied());
             if extent.min[0] - r < -0.01
@@ -770,16 +770,22 @@ fn inside(p: Pt, c: &[Pt]) -> bool {
     hit
 }
 
-/// One lap of a closed contour at depth `z`, lifting over evenly spaced tabs.
-fn with_tabs(c: &[Pt], z: f64, tabs: u32, s: &Settings, depth: f64) -> Vec<P3> {
+fn pcb_tabs(c: &[Pt], z: f64, tabs: u32, s: &Settings, depth: f64) -> Vec<P3> {
+    let tab_z = -(depth - s.breakthrough - s.tab_height).max(0.0);
+    let tabs = if s.tab_height > 0.0 { tabs } else { 0 };
+    // Widen by the tool diameter so the remaining tab has the requested width.
+    with_tabs(c, z, tabs, s.tab_width + s.mill_tool, tab_z)
+}
+
+/// One lap of a closed contour at depth `z`, lifting to `tab_z` over evenly
+/// spaced stretches `span` long.
+pub(crate) fn with_tabs(c: &[Pt], z: f64, tabs: u32, span: f64, tab_z: f64) -> Vec<P3> {
     let ring: Vec<Pt> = c.iter().chain(c.first()).copied().collect();
     let total: f64 = ring.windows(2).map(|w| dist(w[0], w[1])).sum();
-    let tab_z = -(depth - s.breakthrough - s.tab_height).max(0.0);
-    if tabs == 0 || s.tab_height <= 0.0 || z >= tab_z {
+    if tabs == 0 || z >= tab_z {
         return ring.iter().map(|p| [p[0], p[1], z]).collect();
     }
-    // Widen by the tool diameter so the remaining tab has the requested width.
-    let half = (s.tab_width + s.mill_tool) / 2.0;
+    let half = span / 2.0;
     let spans: Vec<(f64, f64)> = (0..tabs)
         .map(|i| {
             let mid = total * (i as f64 + 0.5) / tabs as f64;
@@ -833,7 +839,13 @@ fn order(o: &mut Operation) {
     if o.id != "isolation" && o.id != "clearing" {
         return;
     }
-    let mut paths = std::mem::take(&mut o.paths);
+    nearest_first(&mut o.paths);
+}
+
+/// Reorder paths so that each starts near where the last one ended.
+pub(crate) fn nearest_first(out: &mut Vec<Vec<P3>>) {
+    let mut here: Pt = [0.0, 0.0];
+    let mut paths = std::mem::take(out);
     while !paths.is_empty() {
         let mut best = (0, 0, f64::MAX);
         for (i, p) in paths.iter().enumerate() {
@@ -857,11 +869,11 @@ fn order(o: &mut Operation) {
         }
         // Where the tool is left: the far end of an open cut.
         here = [p[p.len() - 1][0], p[p.len() - 1][1]];
-        o.paths.push(p);
+        out.push(p);
     }
 }
 
-fn estimate(o: &mut Operation, s: &Settings) {
+pub(crate) fn estimate(o: &mut Operation, s: &Settings) {
     const RAPID: f64 = 1000.0;
     let mut minutes = 0.0;
     let mut cut = 0.0;
