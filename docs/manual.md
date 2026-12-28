@@ -431,19 +431,24 @@ when changing bits.
 
 ## Spoilboard
 
-Choose **Spoilboard** on the first page to cut a new wasteboard, flatten it, drill a grid of
-holes in it, or any of these.
+Choose **Spoilboard** on the first page. It has two separate modes, chosen with the buttons at
+the top of the left-hand column:
 
-![A grid of holes, with two bolts marked](screenshots/spoilboard.png)
+- **New board** cuts a new wasteboard out of a sheet lying on the old one: its outline and
+  four mounting holes, nothing else.
+- **Mounted board** works on the board that is fixed to the machine: surfacing, and a grid of
+  holes if you tick **Drill a grid of holes too**.
 
-Give the area and the spoilboard's thickness. X0 Y0 is the lower-left corner of the area.
+A new board can be surfaced once it is mounted, but it does not have to be, and surfacing
+works just as well on any board already there. Both modes use the same width, height and
+thickness. X0 Y0 is the lower-left corner of the board.
 
 ### New board
 
 ![A new board with its four mounting holes](screenshots/newboard.png)
 
-On **1 · New board**, tick **Cut a new board** to make a spoilboard from a sheet, such as MDF,
-lying on the old one.
+Choose **New board** to make a spoilboard from a sheet, such as MDF, lying on the old one.
+The cuts may go on into the old board.
 
 1. **Size:** the width, height and thickness of the new board. The cutter runs outside the
    outline, so the board must be smaller than the machine's travel by at least the cutter's
@@ -461,7 +466,7 @@ lying on the old one.
    the board underneath, and the holding tabs.
 5. Hold the sheet down **outside the outline**. Set XY zero where the new board's lower-left
    corner is to be, at least half a cutter in from the sheet's edge and the end of the travel,
-   and Z zero on top of the sheet. Run it from **5 · Milling**: the mounting holes are cut first,
+   and Z zero on top of the sheet. Run it from **2 · Milling**: the mounting holes are cut first,
    then the outline.
 6. Break the board out, trim the tabs, and screw it to sliding nuts in the T-slots,
    centred on the bed front to back so that the holes are over slots.
@@ -469,16 +474,21 @@ lying on the old one.
    board's thickness less the recess (half of it with the starting figures), and the rest of the
    screw goes into the T-slot.
 
-**Keep the grid clear of these holes** marks them as bolts to miss for the grid of holes,
-described below.
-
 The bolts and clamps of the old board must be below its surface where the cutter passes.
+
+### Mounted board
+
+![A grid of holes, with the mounting screws marked](screenshots/spoilboard.png)
+
+Choose **Mounted board**, or press **Board is mounted: go on to surface it** after cutting a
+new one.
 
 ### Surface
 
 ![The surfacing passes](screenshots/surfacing.png)
 
-If you have just fitted a new board, set XY and Z zero on it first.
+Set XY zero at the lower-left corner of the board. After fitting a new one, set XY and Z zero
+on it afresh.
 
 1. Add the wide cutter to the **Tool list** as type **Surfacing**, with its cutting width. Open
    it to set its feed, plunge and spindle speed; follow the maker's figures.
@@ -492,6 +502,9 @@ more and run it again.
 
 ### Holes
 
+The grid is optional: tick **Drill a grid of holes too** to have the **Grid** and **Cutter**
+tabs.
+
 1. **Cutter:** choose an end mill or drill, and set the depth per pass. An end mill spirals out
    holes wider than itself and leaves a flat floor. A drill makes only holes of its own size.
 2. **Grid:** give the hole diameter and depth, where the first hole's centre is, and the
@@ -500,7 +513,9 @@ more and run it again.
    The diameter starts at 3.175 mm, the same as the [PCB pin holes](#double-sided-boards).
 3. **Bolts to miss:** press **Mark bolts on the view** and click where each mounting bolt is,
    or jog the bit over a bolt and press **Bolt is under the bit**. Holes that would come within
-   the **keep clear** circle are left out and shown dotted. Bolt heads must be below the
+   the **keep clear** circle are left out and shown dotted. **Miss the four mounting screws**, ticked to start with, keeps the grid off the screws of a
+   board made with **New board** without marking them; untick it if your board is held some
+   other way. Bolt heads must be below the
    surface; if any stand proud, raise **Safe Z** above them. Surfacing still passes over the
    marked places, so sink the heads deeper than you skim.
 4. Change to the cutter and set Z zero again, on the new surface if you have just surfaced.

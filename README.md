@@ -90,12 +90,13 @@ simulator only, not yet on a real machine.
 
 ![A grid of holes ready to cut, with two bolts marked](docs/screenshots/spoilboard.png)
 
-- **New board:** cuts a fresh spoilboard out of a sheet lying on the old one, held by tabs,
-  with four recessed mounting holes for the T-slots.
-- **Surfacing:** a wide cutter skims the whole area flat, back and forth.
-- **Holes:** choose a drill or end mill, the hole size and depth, and the grid: as many holes
-  as fit, or a number of columns and rows.
-- **Bolts:** mark where the mounting bolts are, and the grid leaves those holes out.
+Two separate modes:
+
+- **New board:** cuts a fresh spoilboard out of a sheet lying on the old one: just the
+  outline, held by tabs, and four recessed mounting holes for the T-slots.
+- **Mounted board:** a wide cutter skims the board on the machine flat, back and forth. It
+  can also, if you select it, drill a grid of holes, with a drill or end mill, as many as fit or a number of
+  columns and rows, leaving out any that would hit the mounting screws or other bolts you mark.
 
 It refuses work beyond the machine's travel or deeper than the spoilboard. It has been run on
 the simulator only.
@@ -244,7 +245,8 @@ In short, for a board: set up the **Board**, load the **Files**, pick the **Tool
 flat part: set the **Stock**, load the **Design**, say what each of the **Layers** does,
 generate the **Paths** and run them under **Milling**. For 3D: the **Block**, the **Model**,
 the **Cutting** bits, check and generate the **Paths**, then **Milling**. For a spoilboard:
-**New board** if you need one, then **Surface**, **Grid**, **Cutter** and **Milling**.
+either **New board** then **Milling**, or **Mounted board**: **Surface**, **Grid** and
+**Cutter** if you select the holes, then **Milling**.
 
 ## Safety
 

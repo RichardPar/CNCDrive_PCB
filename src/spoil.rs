@@ -113,6 +113,10 @@ pub struct SpoilSettings {
     pub height: f64,
     pub thickness: f64,
     pub plate: f64,
+    /// Whether a grid of holes is wanted at all.
+    pub grid: bool,
+    /// Keep the grid off the four screws the board is mounted by.
+    pub miss_mounting: bool,
     /// Finished hole diameter and depth.
     pub hole: f64,
     pub depth: f64,
@@ -147,6 +151,8 @@ impl Default for SpoilSettings {
             height: 180.0,
             thickness: 12.0,
             plate: 0.0,
+            grid: false,
+            miss_mounting: true,
             hole: 3.175,
             depth: 6.0,
             step: 1.0,
@@ -216,8 +222,10 @@ pub struct Job {
     pub millable: bool,
     /// Flattening the board; `None` until a bit is chosen for it.
     pub surfacing: Option<Surfacing>,
-    /// Cutting a new board; `None` unless asked for.
+    /// Cutting a new board; `None` when working on the mounted one.
     pub blank: Option<NewBoard>,
+    /// Where a new board of this size has its mounting holes.
+    pub mounting: Vec<Pt>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -277,19 +285,24 @@ fn clear_hole(at: Pt, hole: f64, tool: f64, step: f64, depth: f64) -> Vec<P3> {
 }
 
 pub fn generate(s: &SpoilSettings, tools: &[Tool], machine: &Settings) -> Job {
-    let mut job = Job::default();
-    // Each stage stands or falls on its own, in the order they are run.
+    let mut job = Job { mounting: s.blank.holes(s.width, s.height), ..Job::default() };
+    // Cutting a new board out of a sheet and working on the mounted one are
+    // separate: only the first cuts an outline.
     if s.blank.cut {
         let (board, operation) = new_board(s, tools, machine);
         job.blank = Some(board);
         job.operations.extend(operation);
+        return job;
     }
+    // Surfacing is run first, and stands or falls on its own.
     if let Some(wanted) = s.surface_tool {
         let (surfacing, operation) = surface(s, wanted, tools, machine);
         job.surfacing = Some(surfacing);
         job.operations.extend(operation);
     }
-    holes(&mut job, s, tools, machine);
+    if s.grid {
+        holes(&mut job, s, tools, machine);
+    }
     job
 }
 
@@ -530,13 +543,21 @@ fn holes(job: &mut Job, s: &SpoilSettings, tools: &[Tool], machine: &Settings) {
     if total == 0 || total > MAX_HOLES {
         return;
     }
+    // Every screw head to be missed, with the room to keep round it: the
+    // mounting screws, and whatever else has been marked.
+    let mounting = if s.miss_mounting { job.mounting.as_slice() } else { &[] };
+    let room = s.bolt_dia.max(s.blank.head + 2.0);
+    let bolts: Vec<(Pt, f64)> = mounting
+        .iter()
+        .map(|&at| (at, room))
+        .chain(s.bolts.iter().map(|&at| (at, s.bolt_dia)))
+        .collect();
     // Back and forth, row by row.
     for row in 0..job.rows {
         for i in 0..job.columns {
             let column = if row % 2 == 0 { i } else { job.columns - 1 - i };
             let at = [s.first_x + column as f64 * s.spacing_x, s.first_y + row as f64 * s.spacing_y];
-            let clear = (s.hole + s.bolt_dia) / 2.0;
-            if s.bolts.iter().any(|&bolt| geom::dist(at, bolt) < clear - 1e-6) {
+            if bolts.iter().any(|&(bolt, dia)| geom::dist(at, bolt) < (s.hole + dia) / 2.0 - 1e-6) {
                 job.skipped.push(at);
             } else {
                 job.holes.push(at);
@@ -665,7 +686,9 @@ mod tests {
     }
 
     fn settings() -> SpoilSettings {
-        SpoilSettings { tool: Some(ToolRef { kind: Kind::Endmill, dia: 3.0, angle: 0.0 }), hole: 10.0, ..Default::default() }
+        let tool = Some(ToolRef { kind: Kind::Endmill, dia: 3.0, angle: 0.0 });
+        // The mounting screws are tried on their own.
+        SpoilSettings { grid: true, miss_mounting: false, tool, hole: 10.0, ..Default::default() }
     }
 
     #[test]
@@ -703,6 +726,9 @@ mod tests {
         }
         assert!(path.iter().all(|p| (0.0..=300.0).contains(&p[0]) && (0.0..=180.0).contains(&p[1])));
         assert_eq!(path.last().unwrap()[2], -1.0);
+        // Without the grid there is only the surfacing.
+        let plain = generate(&SpoilSettings { grid: false, ..s.clone() }, &tools, &Settings::default());
+        assert!(plain.operations.len() == 1 && plain.holes.is_empty() && plain.checks.is_empty());
         // Holes count on the board being that much thinner, and a surfacing
         // bit is not for making them.
         s.depth = 11.5;
@@ -721,6 +747,18 @@ mod tests {
         assert_eq!(job.skipped, [[15.0, 15.0], [45.0, 45.0]]);
         assert_eq!((job.holes.len(), job.operations[0].paths.len()), (58, 58));
         assert!(job.operations[0].name.starts_with("58 holes"));
+    }
+
+    #[test]
+    fn the_grid_misses_the_mounting_screws_unasked() {
+        // Holes 15 mm in, right where a 290 x 170 board's screws are.
+        let s = SpoilSettings { width: 290.0, height: 170.0, miss_mounting: SpoilSettings::default().miss_mounting, ..settings() };
+        let job = generate(&s, &tools(), &Settings::default());
+        assert!(job.millable, "{:?}", job.checks);
+        assert!(!job.skipped.is_empty());
+        for hole in &job.holes {
+            assert!(job.mounting.iter().all(|&screw| geom::dist(*hole, screw) >= (10.0 + 14.0) / 2.0 - 1e-6), "{hole:?}");
+        }
     }
 
     #[test]
@@ -744,6 +782,12 @@ mod tests {
         assert!(outline.iter().all(|p| (-1.5..=291.5).contains(&p[0]) && (-1.5..=171.5).contains(&p[1])));
         assert!(outline.iter().any(|p| (p[2] + 12.3).abs() < 1e-9));
         assert!(outline.iter().any(|p| (p[2] + 10.0).abs() < 1e-9));
+
+        // Nothing else is cut with it, whatever is set up for the mounted board.
+        assert_eq!(job.operations.len(), 1);
+        assert!(job.surfacing.is_none() && job.holes.is_empty());
+        let mounted = generate(&SpoilSettings { blank: Blank { cut: false, ..s.blank.clone() }, ..s.clone() }, &tools(), &Settings::default());
+        assert!(mounted.blank.is_none() && mounted.mounting == board.screws);
 
         // The recess is half the thickness until a depth is given.
         assert_eq!(s.blank.recess(s.thickness), 6.0);

@@ -74,10 +74,12 @@ async fn set_settings(State(app): State<App>, Json(new): Json<SpoilSettings>) ->
     let surfaced = |s: &SpoilSettings| (area(s), s.surface_tool, s.surface_depth, s.surface_step, s.stepover);
     let drilled = |s: &SpoilSettings| {
         let grid = ((s.first_x, s.first_y), (s.spacing_x, s.spacing_y), s.columns, s.rows);
-        (area(s), s.tool, s.hole, s.depth, s.step, grid, s.bolts.clone(), s.bolt_dia)
+        (area(s), s.tool, s.hole, s.depth, s.step, grid, s.bolts.clone(), s.bolt_dia, s.miss_mounting, s.blank.clone())
     };
     let (resurface, redrill) = (surfaced(old) != surfaced(&new), drilled(old) != drilled(&new));
-    if (area(old), &old.blank) != (area(&new), &new.blank) {
+    // Changing from one mode to the other is not a change to the new board.
+    let blanked = |s: &SpoilSettings| (area(s), spoil::Blank { cut: false, ..s.blank.clone() });
+    if blanked(old) != blanked(&new) {
         d.spoil.runs.remove("blank");
     }
     if resurface {

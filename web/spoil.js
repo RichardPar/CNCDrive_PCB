@@ -1,5 +1,6 @@
 'use strict';
-// The spoilboard page: cut a new one, flatten it with a wide bit, and put a grid of holes in it.
+// The spoilboard page, in two modes: cut a new board out of a sheet, or work on
+// the mounted one (flatten it with a wide bit, and put a grid of holes in it).
 
 BIT_FIELDS.endmill = BIT_FIELDS.ball = ['mill', [
   ['feed', 'Feed mm/min', 10],
@@ -11,6 +12,8 @@ BIT_FIELDS.endmill = BIT_FIELDS.ball = ['mill', [
 BIT_FIELDS.surface = ['mill', BIT_FIELDS.endmill[1].slice(0, 3)];
 
 tab = 'surface';
+
+const cutting = () => state.spoil.blank.cut; // the new-board mode
 
 const stock = () => ({ w: state.spoil.width, h: state.spoil.height });
 let marking = false; // clicks on the view mark bolts
@@ -95,6 +98,8 @@ function boltControls() {
       onclick: () => saveSpoil({ bolts: [...bolts, [tenth(machine.wpos[0]), tenth(machine.wpos[1])]] }),
     }, 'Bolt is under the bit'),
     spoilNumber('Keep clear diameter mm', 'bolt_dia', 1),
+    h('label', { class: 'field' }, 'Miss the four mounting screws',
+      h('input', { type: 'checkbox', checked: state.spoil.miss_mounting, onchange: (e) => saveSpoil({ miss_mounting: e.target.checked }) })),
     bolts.map(([x, y], i) => h('div', { class: 'row' },
       h('span', { class: 'note stat' }, `Bolt ${i + 1}: X ${x} Y ${y}`),
       h('button', { title: 'Remove', onclick: () => saveSpoil({ bolts: bolts.filter((_, k) => k !== i) }) }, '✕'))),
@@ -146,32 +151,34 @@ const board = () => [
   spoilNumber('Thickness mm', 'thickness', 1),
 ];
 
-/** The new board's mounting holes are bolts the grid has to miss. */
-function screwsAsBolts() {
-  const { bolts, bolt_dia, blank } = state.spoil;
-  if (bolts.length && !confirm('Replace the bolts already marked with these mounting holes?')) return;
-  saveSpoil({
-    bolts: job.blank.screws.map((p) => p.map(tenth)),
-    bolt_dia: Math.max(bolt_dia, blank.head + 2),
-  });
+/** Choose between the two modes; each starts on its first tab. */
+function setMode(cut) {
+  if (cut === cutting()) return;
+  tab = cut ? 'newboard' : 'surface';
+  marking = false;
+  saveBlank({ cut });
 }
+
+const modeSwitch = () => h('div', { class: 'row' },
+  [[true, 'New board'], [false, 'Mounted board']].map(([cut, label]) =>
+    h('button', { class: cut === cutting() ? 'primary' : '', onclick: () => setMode(cut) }, label)));
+
+/** The grid of holes is an extra on the mounted board. */
+const gridChoice = () => h('label', { class: 'field' }, 'Drill a grid of holes too',
+  h('input', { type: 'checkbox', checked: state.spoil.grid, onchange: (e) => saveSpoil({ grid: e.target.checked }) }));
+
+const probing = () => [
+  h('h2', {}, 'Probing'),
+  spoilNumber('Touch plate thickness mm', 'plate', 0.05),
+  number('Safe Z mm', 'safe_z', 0.5),
+];
 
 const PANELS = {
   newboard() {
-    const { blank, width, height } = state.spoil;
-    const enable = h('label', { class: 'field' }, 'Cut a new board',
-      h('input', { type: 'checkbox', checked: blank.cut, onchange: (e) => saveBlank({ cut: e.target.checked }) }));
-    if (!blank.cut) {
-      return [
-        h('h2', {}, 'New board'),
-        enable,
-        note('Cuts a new spoilboard out of a sheet lying on the old one, with four mounting holes for the T-slots of the bed.'),
-      ];
-    }
+    const { blank } = state.spoil;
     return [
+      note('Cuts a new spoilboard out of a sheet lying on the old one: its outline and four mounting holes for the T-slots, nothing else.'),
       toolList(),
-      h('h2', {}, 'New board'),
-      enable,
       board(),
       note('X0 Y0 is the lower-left corner of the new board, and Z zero the top of the sheet. The sheet must reach past it on every side.'),
       h('h2', {}, 'Mounting holes'),
@@ -191,10 +198,7 @@ const PANELS = {
       blankNumber('Tab width mm', 'tab_width', 1),
       blankNumber('Tab height mm', 'tab_height', 0.5),
       checks(job.blank),
-      job.blank.screws.length > 0 && [
-        h('button', { onclick: screwsAsBolts }, 'Keep the grid clear of these holes'),
-        note(`So the grid of holes on a ${width} × ${height} mm board keeps clear of them.`),
-      ],
+      probing(),
     ];
   },
 
@@ -215,9 +219,7 @@ const PANELS = {
         job.surfacing && checks(job.surfacing),
       ],
       note('The centre of the bit goes right to the edges of the area, so the bit reaches half its width beyond them: keep clamps and frame clear.'),
-      h('h2', {}, 'Probing'),
-      spoilNumber('Touch plate thickness mm', 'plate', 0.05),
-      number('Safe Z mm', 'safe_z', 0.5),
+      probing(),
     ];
   },
 
@@ -267,9 +269,9 @@ const PANELS = {
       h('h2', {}, 'Milling'),
       !connected && note('Connect a machine, on the right, to run these.'),
       job.surfacing && !job.surfacing.millable && checks(job.surfacing),
-      state.spoil.tool && !job.millable && checks(),
+      !cutting() && state.spoil.grid && state.spoil.tool && !job.millable && checks(),
       job.blank && !job.blank.millable && checks(job.blank),
-      !job.operations.length && note('Choose a bit for surfacing, or a cutter for the holes.'),
+      !job.operations.length && note(cutting() ? 'Nothing to run until the new board passes its checks.' : state.spoil.grid ? 'Choose a bit for surfacing, or a cutter for the holes.' : 'Choose a bit for surfacing.'),
       job.operations.map((op) => {
         const mark = runs[op.id];
         // The first job not yet done is the next one.
@@ -290,7 +292,10 @@ const PANELS = {
             }, mark ? 'Run again' : 'Run'),
             h('a', { href: `/api/spoil/gcode/${op.id}`, download: `${op.id}.nc` }, h('button', {}, 'Download G-code'))));
       }),
-      job.blank && note('After cutting a new board, bolt it down, then set XY and Z zero on it before surfacing.'),
+      cutting() && [
+        note('Once it is cut, mount the board. Surfacing it is the other mode, with XY and Z zero set again on the mounted board.'),
+        h('button', { disabled: !!running, onclick: () => setMode(false) }, 'Board is mounted: go on to surface it'),
+      ],
       job.operations.some((o) => o.id === 'surface') && note('After surfacing, change the bit and set Z zero again on the new surface; XY zero stays.'),
       Object.keys(runs).length > 0 && h('button', {
         disabled: !!running,
@@ -310,15 +315,23 @@ function runQuestion(op) {
   return `${check}and the ${op.tool} fitted? The spindle will start.`;
 }
 
-const TABS = [['newboard', '1 · New board'], ['surface', '2 · Surface'], ['grid', '3 · Grid'], ['cutter', '4 · Cutter'], ['milling', '5 · Milling']];
+const TABS = {
+  newboard: [['newboard', 'Board'], ['milling', 'Milling']],
+  mounted: [['surface', 'Surface'], ['grid', 'Grid'], ['cutter', 'Cutter'], ['milling', 'Milling']],
+};
 
 function render() {
   if (!state) return;
-  $('tabs').replaceChildren(...TABS.map(([id, label]) =>
+  const tabs = TABS[cutting() ? 'newboard' : 'mounted']
+    .filter(([id]) => state.spoil.grid || (id !== 'grid' && id !== 'cutter'))
+    // Numbered as shown.
+    .map(([id, label], i) => [id, `${i + 1} · ${label}`]);
+  if (!tabs.some(([id]) => id === tab)) tab = tabs[0][0];
+  $('tabs').replaceChildren(...tabs.map(([id, label]) =>
     h('button', { class: id === tab ? 'on' : '', onclick: () => { tab = id; render(); } }, label)));
   const panel = $('panel');
   const scroll = panel.scrollTop;
-  panel.replaceChildren(...PANELS[tab]().flat(4).filter(Boolean));
+  panel.replaceChildren(...[modeSwitch(), !cutting() && gridChoice(), PANELS[tab]()].flat(4).filter(Boolean));
   panel.scrollTop = scroll;
   renderMachine();
   layerToggles([['table', 'Table'], ['grid', 'Grid'], ['axes', '0,0 axes']]);
@@ -353,7 +366,7 @@ function draw() {
   }
 
   // The new board: its outline and its mounting holes.
-  if (tab === 'newboard' && job.blank) {
+  if (job.blank) {
     const { blank } = state.spoil;
     const cut = job.operations.find((o) => o.id === 'blank');
     if (cut) {
@@ -389,12 +402,18 @@ function draw() {
     ctx.stroke();
   }
 
-  // Bolts, with the room kept round them, and the holes given up for them.
+  // Bolts and mounting screws, with the room kept round them, and the holes
+  // given up for them.
+  const { bolts, bolt_dia, miss_mounting, blank } = state.spoil;
+  const screws = state.spoil.grid && miss_mounting ? job.mounting : [];
   ctx.strokeStyle = '#ff6b5e';
   ctx.fillStyle = '#ff6b5e40';
-  for (const [x, y] of state.spoil.bolts) {
+  for (const [x, y, dia] of [
+    ...screws.map(([x, y]) => [x, y, Math.max(bolt_dia, blank.head + 2)]),
+    ...bolts.map(([x, y]) => [x, y, bolt_dia]),
+  ]) {
     ctx.beginPath();
-    ctx.arc(x, y, state.spoil.bolt_dia / 2, 0, 2 * Math.PI);
+    ctx.arc(x, y, dia / 2, 0, 2 * Math.PI);
     ctx.fill();
     ctx.stroke();
     ctx.beginPath();
