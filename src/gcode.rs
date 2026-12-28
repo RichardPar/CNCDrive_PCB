@@ -5,10 +5,11 @@ use crate::geom::{dist, Pt};
 use crate::heightmap::HeightMap;
 use std::fmt::Write;
 
-/// Generate the program for one operation (one tool).
-pub fn program(o: &Operation, safe_z: f64, map: Option<&HeightMap>) -> Vec<String> {
-    let surface = |p: Pt| map.map_or(0.0, |m| m.at(p));
-    let safe = safe_z + map.map_or(0.0, |m| m.max());
+/// Generate the program for one operation (one tool). Depths are measured from
+/// the surface, which is `top` above work zero, adjusted by `map`.
+pub fn program(o: &Operation, top: f64, safe_z: f64, map: Option<&HeightMap>) -> Vec<String> {
+    let surface = |p: Pt| top + map.map_or(0.0, |m| m.at(p));
+    let safe = top + safe_z + map.map_or(0.0, |m| m.max());
     let mut out = vec![
         format!("({})", o.name.replace(['(', ')'], " ")),
         format!("(Tool: {})", o.tool.replace(['(', ')'], " ")),
@@ -28,7 +29,7 @@ pub fn program(o: &Operation, safe_z: f64, map: Option<&HeightMap>) -> Vec<Strin
         out.push(format!("G1 Z{} F{}", num(surface(start) + first[2]), num(o.plunge)));
         let mut feed = 0.0;
         for w in path.windows(2) {
-            cut_segment(&mut out, w[0], w[1], o, map, &mut feed);
+            cut_segment(&mut out, w[0], w[1], o, top, map, &mut feed);
         }
         out.push(format!("G0 Z{}", num(safe)));
     }
@@ -57,7 +58,15 @@ pub fn program(o: &Operation, safe_z: f64, map: Option<&HeightMap>) -> Vec<Strin
     out
 }
 
-fn cut_segment(out: &mut Vec<String>, a: P3, b: P3, o: &Operation, map: Option<&HeightMap>, feed: &mut f64) {
+fn cut_segment(
+    out: &mut Vec<String>,
+    a: P3,
+    b: P3,
+    o: &Operation,
+    top: f64,
+    map: Option<&HeightMap>,
+    feed: &mut f64,
+) {
     let (pa, pb) = ([a[0], a[1]], [b[0], b[1]]);
     let len = dist(pa, pb);
     if len < 1e-9 && (a[2] - b[2]).abs() < 1e-9 {
@@ -72,7 +81,7 @@ fn cut_segment(out: &mut Vec<String>, a: P3, b: P3, o: &Operation, map: Option<&
     for i in 1..=pieces {
         let t = i as f64 / pieces as f64;
         let p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-        let z = a[2] + (b[2] - a[2]) * t + map.map_or(0.0, |m| m.at(p));
+        let z = top + a[2] + (b[2] - a[2]) * t + map.map_or(0.0, |m| m.at(p));
         let mut line = format!("G1 X{} Y{} Z{}", num(p[0]), num(p[1]), num(z));
         if *feed != want {
             let _ = write!(line, " F{}", num(want));
@@ -116,7 +125,7 @@ mod tests {
     fn follows_the_surface() {
         let grid = Grid { x0: 0.0, y0: 0.0, dx: 10.0, dy: 10.0, nx: 2, ny: 2 };
         let map = HeightMap { grid, z: vec![0.0, 0.2, 0.0, 0.2] };
-        let g = program(&op(), 2.0, Some(&map));
+        let g = program(&op(), 0.0, 2.0, Some(&map));
         assert!(g.contains(&"G0 Z2.2".to_string()));
         assert!(g.contains(&"G1 X4 Y0 Z-0.02".to_string()), "{g:#?}");
         assert!(g.contains(&"G1 X10 Y0 Z0.1".to_string()));
@@ -129,9 +138,20 @@ mod tests {
         o.drills = vec![[1.0, 2.0]];
         o.drill_depth = 1.9;
         o.peck = 0.8;
-        let g = program(&o, 2.0, None);
+        let g = program(&o, 0.0, 2.0, None);
         let plunges: Vec<_> = g.iter().filter(|l| l.starts_with("G1 Z")).collect();
         assert_eq!(plunges, ["G1 Z-0.8 F50", "G1 Z-1.6 F50", "G1 Z-1.9 F50"]);
+    }
+
+    #[test]
+    fn a_raised_surface_lifts_every_move() {
+        let mut o = op();
+        o.drills = vec![[1.0, 2.0]];
+        o.drill_depth = 0.5;
+        let g = program(&o, 12.0, 2.0, None);
+        assert!(g.contains(&"G0 Z14".to_string()) && g.contains(&"G1 X10 Y0 Z11.9 F200".to_string()), "{g:#?}");
+        assert!(g.contains(&"G1 Z11.5 F50".to_string()));
+        assert!(!g.iter().any(|l| l.contains("Z-")));
     }
 
     #[test]

@@ -109,6 +109,9 @@ pub struct Status {
     /// Set when a probe run finishes; the server takes ownership of it.
     #[serde(skip)]
     pub probed: Option<HeightMap>,
+    /// A height above work zero found by `ProbeTop`, likewise.
+    #[serde(skip)]
+    pub measured: Option<f64>,
     /// Runs that have ended since the server last looked.
     #[serde(skip)]
     pub outcomes: Vec<Outcome>,
@@ -194,6 +197,9 @@ pub enum Command {
     /// Set work Z zero on the board surface at `at` (or in place).
     /// `plate` is the thickness of a touch plate resting on that surface.
     TouchOff { at: Option<[f64; 2]>, params: ProbeParams, plate: f64 },
+    /// Find how far the top of the material is above work zero, without
+    /// moving the zero. `plate` rests on it as for `TouchOff`.
+    ProbeTop { params: ProbeParams, plate: f64 },
     Abort,
     /// Put work zero back where it was before the connection ended.
     Restore,
@@ -215,6 +221,8 @@ enum Step {
     /// Make the surface under a touch plate this thick, found by the last
     /// probe, work Z zero.
     ZeroZ(f64),
+    /// Report the height of the surface under a plate this thick.
+    Measure(f64),
 }
 
 enum Task {
@@ -302,7 +310,7 @@ impl Machine {
             return Err("the controller is not responding".into());
         }
         let needs_idle = match &c {
-            Command::Run { .. } | Command::Probe { .. } | Command::TouchOff { .. } => {
+            Command::Run { .. } | Command::Probe { .. } | Command::TouchOff { .. } | Command::ProbeTop { .. } => {
                 if s.restore.is_some() {
                     return Err(RESTORE_FIRST.into());
                 }
@@ -532,6 +540,19 @@ impl Worker {
                     map: None,
                 });
             }
+            Command::ProbeTop { params, plate } => {
+                if self.task.is_some() {
+                    return Ok(());
+                }
+                self.begin("measure", String::new(), "Measuring the material".into(), 1);
+                self.task = Some(Task::Script {
+                    steps: measure_script(params, plate),
+                    waiting: false,
+                    samples: Vec::new(),
+                    contact: None,
+                    map: None,
+                });
+            }
             Command::Disconnect => unreachable!("handled by run"),
         }
         Ok(())
@@ -697,6 +718,15 @@ impl Worker {
                                     p.done += 1;
                                 }
                             }
+                            continue;
+                        }
+                        Step::Measure(plate) => {
+                            let Some(z) = *contact else {
+                                failure = Some("probe returned no position".into());
+                                break;
+                            };
+                            let mut s = self.status.lock().unwrap();
+                            s.measured = Some(z - s.wco[2] - plate);
                             continue;
                         }
                         Step::ZeroZ(plate) => match *contact {
@@ -975,6 +1005,16 @@ fn touch_off_script(at: Option<[f64; 2]>, index: Option<usize>, p: ProbeParams, 
     steps.push_back(Step::ZeroZ(plate));
     // Clear of the plate as well as the surface it stands on.
     steps.push_back(Step::Send(format!("G0 Z{}", num(plate + p.clearance))));
+    steps
+}
+
+/// Probe down from where the bit is, note the height and back off.
+fn measure_script(p: ProbeParams, plate: f64) -> VecDeque<Step> {
+    let mut steps = VecDeque::from([Step::Send("G21 G90 G94 G54".into()), Step::Send("G92.1".into())]);
+    steps.extend(measure(format!("G91 G38.2 Z-{} F{}", num(p.first_reach()), num(p.feed)), None, p));
+    steps.push_back(Step::Measure(plate));
+    steps.push_back(Step::Send(format!("G91 G0 Z{}", num(p.clearance))));
+    steps.push_back(Step::Send("G90".into()));
     steps
 }
 
@@ -1308,6 +1348,25 @@ mod tests {
         assert!((bare.wpos[2] - PARAMS.clearance).abs() < 0.01, "{:?}", bare.wpos);
         assert!((plated.wpos[2] - PARAMS.clearance - 2.0).abs() < 0.01, "{:?}", plated.wpos);
         assert!((plated.mpos[0] - 12.0).abs() < 1e-3 && (plated.mpos[1] - 7.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_top_of_the_stock_is_measured_from_zero() {
+        let m = connect();
+        m.request(Command::Line("$J=G91 G21 Z-6 F2000".into())).unwrap();
+        wait(&m, |s| s.state == "Idle" && s.mpos[2] < -5.99);
+        m.request(Command::TouchOff { at: None, params: PARAMS, plate: 0.0 }).unwrap();
+        wait(&m, |s| s.task.as_ref().is_some_and(|t| t.kind == "zero"));
+        wait(&m, |s| s.task.is_none() && s.state == "Idle");
+        thread::sleep(Duration::from_millis(300));
+        let zero = m.status.lock().unwrap().wco;
+        // The same surface, with a 1 mm plate on it, is 1 mm below zero.
+        m.request(Command::ProbeTop { params: PARAMS, plate: 1.0 }).unwrap();
+        wait(&m, |s| s.measured.is_some());
+        wait(&m, |s| s.task.is_none() && s.state == "Idle");
+        let s = m.status.lock().unwrap();
+        assert!((s.measured.unwrap() + 1.0).abs() < 0.02, "{:?}", s.measured);
+        assert_eq!(s.wco, zero);
     }
 
     #[test]

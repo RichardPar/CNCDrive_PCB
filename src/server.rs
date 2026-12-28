@@ -4,6 +4,7 @@ mod flat_api;
 
 use crate::archive;
 use crate::cam::{self, Job, Operation};
+use crate::flat::Zero;
 use crate::camera::Camera;
 use crate::gcode;
 use crate::heightmap::{Grid, HeightMap};
@@ -153,8 +154,15 @@ impl Data {
             }
         }
         if let Some(map) = status.probed.take() {
-            self.simulated_map = status.port == SIMULATOR;
-            self.heightmap = Some(map);
+            let simulated = status.port == SIMULATOR;
+            if self.flat.probing {
+                (self.flat.map, self.flat.simulated_map) = (Some(map), simulated);
+            } else {
+                (self.heightmap, self.simulated_map) = (Some(map), simulated);
+            }
+        }
+        if let Some(height) = status.measured.take() {
+            status.message = self.flat.measured(height, &mut self.store);
         }
     }
 
@@ -599,29 +607,34 @@ async fn current_toolpaths(State(app): State<App>) -> Json<Value> {
 fn build_program(d: &Data, op: &str, compensate: bool) -> Result<(String, Vec<String>), String> {
     let job = d.job.as_ref().ok_or("generate the toolpaths first")?;
     let o = job.operations.iter().find(|o| o.id == op).ok_or("no such operation")?;
-    program_for(d, o, compensate)
+    program_for(d, o, 0.0, board_map(d, o, compensate)?)
+}
+
+/// The board's heightmap, if this operation is to follow it.
+fn board_map<'a>(d: &'a Data, o: &Operation, compensate: bool) -> Result<Option<&'a HeightMap>, String> {
+    // Pin holes go deep and lie outside the board area: no compensation.
+    if !compensate || o.id == "align" {
+        return Ok(None);
+    }
+    d.heightmap.as_ref().map(Some).ok_or("there is no heightmap; probe the board or turn compensation off".into())
 }
 
 /// Check an operation against the machine and heightmap, and write it out.
-fn program_for(d: &Data, o: &Operation, compensate: bool) -> Result<(String, Vec<String>), String> {
+/// `top` is the height of the surface above work zero.
+fn program_for(d: &Data, o: &Operation, top: f64, map: Option<&HeightMap>) -> Result<(String, Vec<String>), String> {
     let s = &d.settings;
     let points = || o.paths.iter().flatten().map(|p| [p[0], p[1]]).chain(o.drills.iter().copied());
     let b = crate::geom::Bounds::of(points());
     if b.max[0] > s.travel_x || b.max[1] > s.travel_y || b.width() > s.travel_x || b.height() > s.travel_y {
         return Err("this toolpath is larger than the machine's travel".into());
     }
-    // Pin holes go deep and lie outside the board area: no compensation.
-    let map = if compensate && o.id != "align" {
-        let m = d.heightmap.as_ref().ok_or("there is no heightmap; probe the board or turn compensation off")?;
-        // Cutout and isolation may run slightly past the probed area.
-        if !points().all(|p| m.covers(p, s.probe_spacing / 2.0 + s.mill_tool)) {
-            return Err("the heightmap does not cover this toolpath; probe the board again".into());
-        }
-        Some(m)
-    } else {
-        None
-    };
-    Ok((o.name.clone(), gcode::program(o, s.safe_z, map)))
+    // Cutout and isolation may run slightly past the probed area.
+    if let Some(m) = map
+        && !points().all(|p| m.covers(p, s.probe_spacing / 2.0 + s.mill_tool))
+    {
+        return Err("the heightmap does not cover this toolpath; probe again".into());
+    }
+    Ok((o.name.clone(), gcode::program(o, top, s.safe_z, map)))
 }
 
 #[derive(Deserialize)]
@@ -678,6 +691,8 @@ async fn machine_status(State(app): State<App>) -> Json<Value> {
         "status": status, "map": map_id(d.heightmap.as_ref()), "runs": d.run_marks(), "running": running,
         "reconnecting": reconnecting,
         "flat_runs": d.flat.runs,
+        "flat_revision": d.flat.revision(),
+        "flat_map": map_id(d.flat.map.as_ref()),
         "flat_running": status.as_ref().and_then(|s| s.task.as_ref()).and_then(|t| t.id.strip_prefix(flat_api::RUN)),
     }))
 }
@@ -715,8 +730,27 @@ enum Action {
     /// Zeroing and running for flat work, which has no heightmap.
     FlatZeroZ,
     FlatTouchOff,
+    /// Probe the top of the material, with zero already on the spoilboard.
+    FlatProbeTop,
+    /// Probe a grid over the drawing by touching the material with the bit.
+    FlatProbeLevels,
+    FlatClearMap,
     FlatRun { op: String },
     FlatClearRuns,
+}
+
+/// The mapped height of the surface where the bit is now.
+fn height_under_head(d: &Data, map: &HeightMap, spacing: f64) -> Result<f64, String> {
+    let m = d.machine.as_ref().ok_or("connect to a machine first")?;
+    let status = m.status.lock().unwrap();
+    let at = [status.wpos[0], status.wpos[1]];
+    if !status.position_known || status.state != "Idle" {
+        return Err("wait until the machine is idle".into());
+    }
+    if !map.covers(at, spacing / 2.0) {
+        return Err("move over the probed area first, or clear the heightmap".into());
+    }
+    Ok(map.at(at))
 }
 
 fn probe_params(s: &Settings) -> ProbeParams {
@@ -786,6 +820,10 @@ async fn connect(app: &App, port: String) -> Api<Json<Value>> {
         d.heightmap = None;
         d.simulated_map = false;
     }
+    if port != SIMULATOR && d.flat.simulated_map {
+        d.flat.map = None;
+        d.flat.simulated_map = false;
+    }
     d.machine = Some(start(app, link, &port)?);
     let serial = d.wanted.as_ref().map_or(0, |w| w.serial + 1);
     d.wanted = Some(Wanted { port, id, serial });
@@ -801,6 +839,10 @@ async fn machine_action(State(app): State<App>, Json(a): Json<Action>) -> Api<Js
     d.collect();
     if let Action::ClearRuns = a {
         d.runs.clear();
+        return Ok(Json(json!({})));
+    }
+    if let Action::FlatClearMap = a {
+        d.flat.map = None;
         return Ok(Json(json!({})));
     }
     if let Action::FlatClearRuns = a {
@@ -824,9 +866,15 @@ async fn machine_action(State(app): State<App>, Json(a): Json<Action>) -> Api<Js
     let s = d.settings.clone();
     d.machine.as_ref().ok_or("connect to a machine first")?;
     let line = |l: String| Command::Line(l);
-    // A flat job's zero is for different material, so a board's heightmap
-    // no longer fits once it has been set.
-    let new_origin = matches!(a, Action::ZeroXy | Action::FlatZeroZ | Action::FlatTouchOff);
+    // Each mode's zero is for its own material, so setting one leaves the
+    // other's heightmap wrong.
+    let stale_board = matches!(a, Action::ZeroXy | Action::FlatZeroZ | Action::FlatTouchOff | Action::FlatProbeLevels);
+    let stale_flat = matches!(a, Action::ZeroXy | Action::ZeroZ { .. } | Action::TouchOff | Action::Probe);
+    let probing = match a {
+        Action::Probe => Some(false),
+        Action::FlatProbeLevels => Some(true),
+        _ => None,
+    };
     let command = match a {
         Action::Jog { x, y, z, feed } => {
             if ![x, y, z, feed].iter().all(|v| v.is_finite()) || x.abs().max(y.abs()) > 100.0 || z.abs() > 10.0 {
@@ -841,18 +889,7 @@ async fn machine_action(State(app): State<App>, Json(a): Json<Action>) -> Api<Js
             let z = match d.heightmap.as_ref().filter(|_| compensate) {
                 // Heights are relative to the first probe point, which may not
                 // be where the head is now.
-                Some(map) => {
-                    let m = d.machine.as_ref().ok_or("connect to a machine first")?;
-                    let status = m.status.lock().unwrap();
-                    let at = [status.wpos[0], status.wpos[1]];
-                    if !status.position_known || status.state != "Idle" {
-                        return Err("wait until the machine is idle".into());
-                    }
-                    if !map.covers(at, s.probe_spacing / 2.0) {
-                        return Err("move over the probed area first, or clear the heightmap".into());
-                    }
-                    map.at(at)
-                }
+                Some(map) => height_under_head(&d, map, s.probe_spacing)?,
                 None => 0.0,
             };
             line(format!("G10 L20 P1 Z{z:.4}"))
@@ -886,10 +923,30 @@ async fn machine_action(State(app): State<App>, Json(a): Json<Action>) -> Api<Js
             params: probe_params(&s),
             plate: 0.0,
         },
-        Action::FlatZeroZ => line("G10 L20 P1 Z0".into()),
-        // Always where the bit is now: there is nowhere it could safely go.
-        Action::FlatTouchOff => {
-            Command::TouchOff { at: None, params: probe_params(&s), plate: d.flat.settings.plate }
+        Action::FlatZeroZ => {
+            let z = match &d.flat.map {
+                // As for a board: heights are relative to the first point.
+                Some(map) => height_under_head(&d, map, s.probe_spacing)?,
+                None => 0.0,
+            };
+            line(format!("G10 L20 P1 Z{z:.4}"))
+        }
+        // Where the bit is now, unless levels have been probed: then at their
+        // first point, so that they still apply after a tool change.
+        Action::FlatTouchOff => Command::TouchOff {
+            at: d.flat.map.as_ref().map(|m| m.grid.visit(0).1),
+            params: probe_params(&s),
+            plate: d.flat.settings.plate,
+        },
+        Action::FlatProbeLevels => {
+            let grid = flat_api::level_grid(&d)?;
+            Command::Probe { grid, params: probe_params(&s) }
+        }
+        Action::FlatProbeTop => {
+            if d.flat.settings.zero != Zero::Spoilboard {
+                return Err("the top is measured only with Z zero on the spoilboard".into());
+            }
+            Command::ProbeTop { params: probe_params(&s), plate: d.flat.settings.plate }
         }
         Action::FlatRun { op } => {
             let (name, lines) = flat_api::build_program(&d, &op)?;
@@ -906,22 +963,31 @@ async fn machine_action(State(app): State<App>, Json(a): Json<Action>) -> Api<Js
             let job = d.job.as_ref().ok_or("generate the toolpaths first")?;
             let isolation = job.operations.iter().find(|o| o.id == "isolation").ok_or("there is no isolation to re-mill")?;
             let o = cam::remill(isolation, &s, area, extra).ok_or("no isolation groove crosses that area")?;
-            let (name, lines) = program_for(&d, &o, compensate)?;
+            let (name, lines) = program_for(&d, &o, 0.0, board_map(&d, &o, compensate)?)?;
             Command::Run { id: run_key(&s, &o.id), name, lines }
         }
         Action::Pause => Command::Realtime(b'!'),
         Action::Resume => Command::Realtime(b'~'),
         Action::Abort => Command::Abort,
         Action::Reset => Command::Reset,
-        Action::Connect { .. } | Action::Disconnect | Action::ClearRuns | Action::FlatClearRuns => {
+        Action::Connect { .. }
+        | Action::Disconnect
+        | Action::ClearRuns
+        | Action::FlatClearRuns
+        | Action::FlatClearMap => {
             unreachable!("handled above")
         }
     };
-    // Moving XY zero or starting a new probe makes the old heightmap wrong.
-    let stale_map = matches!(command, Command::Probe { .. }) || new_origin;
     d.machine.as_ref().ok_or("connect to a machine first")?.request(command)?;
-    if stale_map {
+    // Moving XY zero or starting a new probe makes the old heightmap wrong.
+    if stale_board || probing.is_some() {
         d.heightmap = None;
+    }
+    if stale_flat || probing.is_some() {
+        d.flat.map = None;
+    }
+    if let Some(flat) = probing {
+        d.flat.probing = flat;
     }
     Ok(Json(json!({})))
 }

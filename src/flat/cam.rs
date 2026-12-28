@@ -1,7 +1,7 @@
 //! Toolpaths for the layers of a drawing: one operation per layer.
 
 use super::svg::{Drawing, Path, as_circle};
-use super::{Cut, FlatSettings, LayerSettings, place};
+use super::{Cut, FlatSettings, LayerSettings, Zero, place};
 use crate::cam::{self, Operation, P3};
 use crate::geom::{self, Contour, Pt};
 use crate::project::Settings;
@@ -18,12 +18,15 @@ pub struct Job {
     pub operations: Vec<Operation>,
     /// The layer each operation comes from.
     pub layers: Vec<usize>,
+    /// Height of the material's top above work zero.
+    pub top: f64,
     pub warnings: Vec<String>,
 }
 
 /// `machine` supplies what belongs to the machine: travel and safe height.
 pub fn generate(drawing: &Drawing, s: &FlatSettings, tools: &[Tool], machine: &Settings) -> Job {
-    let mut job = Job { warnings: drawing.warnings.clone(), ..Job::default() };
+    let top = if s.zero == Zero::Spoilboard { s.thickness } else { 0.0 };
+    let mut job = Job { warnings: drawing.warnings.clone(), top, ..Job::default() };
     let (layers, bounds) = place(drawing, s);
     if let Some(b) = bounds
         && (b.min[0] < -1e-6 || b.min[1] < -1e-6 || b.max[0] > s.width + 1e-6 || b.max[1] > s.height + 1e-6)
@@ -44,7 +47,8 @@ pub fn generate(drawing: &Drawing, s: &FlatSettings, tools: &[Tool], machine: &S
     wanted.sort_by_key(|&i| rank(s.layer(&drawing.layers[i].name).cut));
     for i in wanted {
         let name = &drawing.layers[i].name;
-        let layer = s.layer(name);
+        let mut layer = s.layer(name);
+        layer.depth = s.depth(&layer);
         match operation(i, name, &layers[i], &layer, s, tools, machine) {
             Ok((o, warnings)) => {
                 job.warnings.extend(warnings.into_iter().map(|w| format!("{name}: {w}")));
@@ -355,6 +359,16 @@ mod tests {
         let shallow = run(vec![square(0.0, 0.0, 20.0)], Cut::Outside, Kind::Endmill, |l| l.depth = 2.0);
         assert!(at_tab > top(&shallow.operations[0]) / 2 && at_tab >= 8, "{at_tab}");
         assert!(shallow.operations[0].paths[0].iter().all(|p| p[2] >= -2.0 - 1e-9));
+    }
+
+    #[test]
+    fn right_through_follows_the_measured_thickness() {
+        let job = run(vec![square(0.0, 0.0, 20.0)], Cut::Outside, Kind::Endmill, |l| l.through = true);
+        // 3 mm material and 0.3 mm into the spoilboard, which is work zero.
+        assert_eq!((job.top, deepest(&job.operations[0])), (3.0, -3.3));
+        // A pocket has no "through".
+        let job = run(vec![square(0.0, 0.0, 20.0)], Cut::Pocket, Kind::Endmill, |l| (l.through, l.depth) = (true, 1.0));
+        assert_eq!(deepest(&job.operations[0]), -1.0);
     }
 
     #[test]

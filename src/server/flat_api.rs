@@ -1,8 +1,11 @@
 //! The flat milling part of the API.
 
-use super::{Api, App, Data, RunMark, program_for};
+use super::{Api, App, Data, RunMark, map_id, program_for};
 use crate::flat::svg::{self, Drawing, as_circle};
-use crate::flat::{FlatSettings, cam, place};
+use crate::flat::{FlatSettings, Zero, cam, place};
+use crate::heightmap::{Grid, HeightMap};
+use crate::project::Settings;
+use crate::store::Store;
 use axum::extract::{Path, State};
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
@@ -26,11 +29,33 @@ pub(super) struct Project {
     job: Option<Arc<cam::Job>>,
     /// What has been run on the material now on the table, by operation.
     pub runs: BTreeMap<String, RunMark>,
+    /// Levels probed over conductive material, for the cuts to follow.
+    pub map: Option<HeightMap>,
+    pub simulated_map: bool,
+    /// The grid probe under way, or last run, is for this project.
+    pub probing: bool,
 }
 
 impl Project {
     pub fn new(settings: FlatSettings) -> Self {
         Project { settings, ..Project::default() }
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Take a probed height of the material's top, and say what came of it.
+    pub fn measured(&mut self, height: f64, store: &mut Store) -> String {
+        let new = FlatSettings { thickness: (height * 1000.0).round() / 1000.0, ..self.settings.clone() };
+        if new.validate().is_err() {
+            return format!("Measured {height:.3} mm above zero, which cannot be right. Set Z zero on the spoilboard first.");
+        }
+        store.remember_flat(&new);
+        let message = format!("Material top measured: {} mm above the spoilboard.", new.thickness);
+        self.settings = new;
+        self.changed();
+        message
     }
 
     pub fn changed(&mut self) {
@@ -51,14 +76,28 @@ pub(super) fn routes() -> Router<App> {
 pub(super) fn build_program(d: &Data, op: &str) -> Result<(String, Vec<String>), String> {
     let job = d.flat.job.as_ref().ok_or("generate the toolpaths first")?;
     let o = job.operations.iter().find(|o| o.id == op).ok_or("no such operation")?;
-    program_for(d, o, false)
+    program_for(d, o, job.top, d.flat.map.as_ref())
+}
+
+/// The points to probe over the drawing, on the material.
+pub(super) fn level_grid(d: &Data) -> Result<Grid, String> {
+    let s = &d.flat.settings;
+    if s.zero != Zero::Top || s.plate > 0.0 {
+        return Err("probing levels touches metal with the bit itself: set Z zero to the top of the material \
+                    and the touch plate thickness to 0"
+            .into());
+    }
+    let (_, drawing) = d.flat.design.as_ref().ok_or("load a drawing first: only the area being cut is probed")?;
+    let area = place(drawing, s).1.ok_or("the drawing has nothing to cut")?;
+    let stock = Settings { pcb_width: s.width, pcb_height: s.height, ..d.settings.clone() };
+    Grid::plan(Some(area), &stock).map_err(|e| e.replace("the PCB", "the material"))
 }
 
 async fn state(State(app): State<App>) -> Json<Value> {
-    let (settings, tools, flat, design) = {
+    let (settings, tools, flat, design, revision, map) = {
         let mut d = app.lock();
         d.collect();
-        (d.settings.clone(), d.store.tools(), d.flat.settings.clone(), d.flat.design.clone())
+        (d.settings.clone(), d.store.tools(), d.flat.settings.clone(), d.flat.design.clone(), d.flat.revision, d.flat.map.clone())
     };
     let design = design.map(|(name, drawing)| {
         let (placed, bounds) = place(&drawing, &flat);
@@ -84,7 +123,10 @@ async fn state(State(app): State<App>) -> Json<Value> {
             "warnings": drawing.warnings, "layers": layers, "bounds": bounds,
         })
     });
-    Json(json!({ "settings": settings, "tools": tools, "flat": flat, "design": design }))
+    Json(json!({
+        "settings": settings, "tools": tools, "flat": flat, "design": design, "revision": revision,
+        "heightmap": map, "map": map_id(map.as_ref()),
+    }))
 }
 
 async fn set_settings(State(app): State<App>, Json(mut new): Json<FlatSettings>) -> Api<Json<Value>> {
@@ -99,11 +141,17 @@ async fn set_settings(State(app): State<App>, Json(mut new): Json<FlatSettings>)
     new.validate()?;
     let old = &d.flat.settings;
     // Different material on the table.
-    if (old.width, old.height, old.thickness) != (new.width, new.height, new.thickness) {
+    let new_stock = (old.width, old.height, old.thickness) != (new.width, new.height, new.thickness);
+    // Levels hold for one sheet, probed from a zero on its top.
+    let new_sheet = new_stock || old.zero != new.zero;
+    // The touch plate is used in probing only: the toolpaths still stand.
+    let same_paths = FlatSettings { plate: new.plate, ..old.clone() } == new;
+    if new_stock {
         d.flat.runs.clear();
     }
-    // The touch plate is used in probing only: the toolpaths still stand.
-    let same_paths = FlatSettings { plate: new.plate, ..d.flat.settings.clone() } == new;
+    if new_sheet {
+        d.flat.map = None;
+    }
     d.store.remember_flat(&new);
     d.flat.settings = new;
     if !same_paths {

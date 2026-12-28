@@ -29,6 +29,24 @@ pub enum Cut {
     Drill,
 }
 
+impl Cut {
+    /// Whether "right through" means anything for this cut.
+    pub fn can_go_through(self) -> bool {
+        matches!(self, Cut::Outside | Cut::Inside | Cut::Online | Cut::Drill)
+    }
+}
+
+/// What work Z zero is set on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Zero {
+    /// The bed the material lies on; the material's top is `thickness` above.
+    #[default]
+    Spoilboard,
+    /// The top of the material.
+    Top,
+}
+
 /// An entry in the tool list.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ToolRef {
@@ -46,6 +64,8 @@ pub struct LayerSettings {
     pub tool: Option<ToolRef>,
     /// Below the top of the material, mm.
     pub depth: f64,
+    /// Cut right through instead, however thick the material is.
+    pub through: bool,
     /// Most taken in one pass, mm.
     pub step: f64,
     /// Sideways step between pocket passes, % of the tool diameter.
@@ -61,6 +81,7 @@ impl Default for LayerSettings {
             cut: Cut::Ignore,
             tool: None,
             depth: 3.0,
+            through: false,
             step: 1.0,
             stepover: 40.0,
             tabs: 4,
@@ -76,7 +97,11 @@ pub struct FlatSettings {
     /// The material on the table, mm.
     pub width: f64,
     pub height: f64,
+    /// Of the material, at its highest point if it is warped.
     pub thickness: f64,
+    pub zero: Zero,
+    /// How far a cut right through goes into the spoilboard.
+    pub breakthrough: f64,
     /// Where the lower-left corner of the drawn shapes goes.
     pub offset_x: f64,
     pub offset_y: f64,
@@ -94,6 +119,8 @@ impl Default for FlatSettings {
             width: 200.0,
             height: 150.0,
             thickness: 6.0,
+            zero: Zero::Spoilboard,
+            breakthrough: 0.3,
             offset_x: 5.0,
             offset_y: 5.0,
             rotation: 0,
@@ -111,6 +138,7 @@ impl FlatSettings {
         check("stock width", self.width, 5.0, 3000.0)?;
         check("stock height", self.height, 5.0, 3000.0)?;
         check("stock thickness", self.thickness, 0.1, 100.0)?;
+        check("breakthrough", self.breakthrough, 0.0, 5.0)?;
         check("offset X", self.offset_x, -3000.0, 3000.0)?;
         check("offset Y", self.offset_y, -3000.0, 3000.0)?;
         check("touch plate thickness", self.plate, 0.0, 30.0)?;
@@ -129,6 +157,11 @@ impl FlatSettings {
             check("tab height", l.tab_height, 0.0, 50.0)?;
         }
         Ok(())
+    }
+
+    /// How deep a layer is cut, below the top.
+    pub fn depth(&self, layer: &LayerSettings) -> f64 {
+        if layer.through && layer.cut.can_go_through() { self.thickness + self.breakthrough } else { layer.depth }
     }
 
     pub fn layer(&self, name: &str) -> LayerSettings {

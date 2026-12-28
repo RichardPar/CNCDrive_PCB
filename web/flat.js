@@ -27,6 +27,7 @@ const colorOf = (i) => PALETTE[i % PALETTE.length];
 
 tab = 'stock';
 
+const onBed = () => state.flat.zero === 'spoilboard';
 const stock = () => ({ w: state.flat.width, h: state.flat.height });
 const layers = () => state.design?.layers || [];
 const toolKey = (t) => `${t.kind}|${t.angle}|${t.dia}`;
@@ -37,22 +38,57 @@ const page = {
   zeroZ: () => ({ action: 'flat_zero_z' }),
   touchOff: () => ({ action: 'flat_touch_off' }),
   probeQuestion() {
+    if (state.heightmap) return 'Probe clip on the bit and the metal? The bit will LIFT, travel to the first probe point and probe there, so the levels still apply.';
     const plate = state.flat.plate;
     return (plate > 0
       ? `Is the ${plate} mm touch plate on the material, under the bit, with the probe leads on the plate and the bit?`
-      : 'Probe clip on the bit and the material (it must conduct; otherwise set a touch plate thickness)?')
+      : 'Probe clip on the bit and the surface (it must conduct; otherwise set a touch plate thickness)?')
+      + (onBed() ? ' This sets Z zero, so the bit must be over the bare SPOILBOARD.' : ' This sets Z zero on the top of the material.')
       + ' Jog the bit 1–3 mm above first. Z probes straight down from where it is until it touches.';
   },
-  machineNote: () => note(`Z zero is the top of the material.${state.flat.plate > 0 ? ` “Probe Z zero” allows for the ${state.flat.plate} mm touch plate.` : ''}`),
+  machineNote: () => [
+    note((onBed() ? '1. Set Z zero on the bare spoilboard. ' : 'Z zero is the top of the material. ')
+      + (state.flat.plate > 0 ? `Probing allows for the ${state.flat.plate} mm touch plate.` : '')),
+    onBed() && [
+      note(`2. Lift Z clear, jog over the highest point of the material, come down to within 3 mm of it and probe. Now ${state.flat.thickness} mm.`),
+      h('div', { class: 'row' }, h('button', {
+        disabled: !!machine.task || machine.state !== 'Idle',
+        onclick: () => confirm(`Is Z zero already set on the spoilboard, the bit over the highest point of the material${state.flat.plate > 0 ? ' with the touch plate under it' : ''}, and within 3 mm of it?`)
+          && act({ action: 'flat_probe_top' }),
+      }, 'Probe material top')),
+    ],
+    !onBed() && state.flat.plate === 0 && [
+      note('Metal such as thin aluminium can be probed with the bit itself at a grid of points, and the cuts then follow the sheet. Set XY zero first, bit a few mm above the metal.'),
+      h('div', { class: 'row' }, h('button', {
+        disabled: !!machine.task || machine.state !== 'Idle' || !state.design,
+        onclick: () => confirm('Probe clip on the bit and the metal, XY zero set, bit 1–3 mm above? The machine will move over the drawing, probing as it goes.')
+          && act({ action: 'flat_probe_levels' }),
+      }, 'Probe levels'),
+      state.heightmap && h('button', { onclick: () => act({ action: 'flat_clear_map' }) }, 'Clear levels')),
+      state.heightmap && note(levels()),
+    ],
+  ],
   runs: (reply) => reply.flat_runs,
   running: (reply) => reply.flat_running,
-  shape: () => false,
+  shape: () => state?.revision,
   liveTab: () => tab === 'milling',
-  sync: async () => false,
+  /** Fetch again if the server's project has moved on: a probed thickness. */
+  async sync(reply) {
+    if (reply.flat_revision === state.revision && reply.flat_map === state.map) return false;
+    [state, job] = [await api('flat/state'), await api('flat/toolpaths')];
+    return true;
+  },
   pickStart: () => false,
   pickMove() {},
   pickEnd() {},
 };
+
+/** The probed levels in a few words. */
+function levels() {
+  const m = state.heightmap;
+  const range = Math.max(...m.z) - Math.min(...m.z);
+  return `Levels probed: ${m.grid.nx} × ${m.grid.ny} points, the surface varies by ${range.toFixed(3)} mm. Cuts follow it.`;
+}
 
 // ---------- Data ----------
 
@@ -116,11 +152,14 @@ function layerCard(layer, i) {
     const keep = s.tool && fits.some((t) => toolKey(t) === toolKey(s.tool));
     const first = fits[0] && { kind: fits[0].kind, dia: fits[0].dia, angle: fits[0].angle };
     const patch = { cut, tool: keep ? s.tool : first || null };
+    // Cutting out and drilling usually mean all the way.
+    if (s.cut === 'ignore') patch.through = ['outside', 'inside', 'drill'].includes(cut);
     // A sensible depth for marking, not the depth of a cut-out.
     if (cut === 'engrave' && s.cut === 'ignore') patch.depth = 0.5;
     saveLayer(layer, patch);
   };
   const profile = ['outside', 'inside', 'online'].includes(s.cut);
+  const canGoThrough = profile || s.cut === 'drill';
   return h('div', { class: 'card' },
     h('div', { class: 'title' }, h('span', { class: 'swatch', style: `background:${colorOf(i)}` }), layer.name),
     h('div', { class: 'note' }, count + (layer.hidden ? ' · hidden in the drawing' : '')),
@@ -132,7 +171,8 @@ function layerCard(layer, i) {
           const t = tools.find((x) => toolKey(x) === v);
           saveLayer(layer, { tool: t ? { kind: t.kind, dia: t.dia, angle: t.angle } : null });
         }),
-      field('Depth mm', s.depth, 0.1, (depth) => saveLayer(layer, { depth })),
+      canGoThrough && check('Right through', s.through, (through) => saveLayer(layer, { through })),
+      !(canGoThrough && s.through) && field('Depth mm', s.depth, 0.1, (depth) => saveLayer(layer, { depth })),
       field('Depth per pass mm', s.step, 0.1, (step) => saveLayer(layer, { step })),
       s.cut === 'pocket' && field('Stepover % of tool', s.stepover, 5, (stepover) => saveLayer(layer, { stepover })),
       profile && [
@@ -151,10 +191,19 @@ const PANELS = {
       flatNumber('Width (X) mm', 'width', 1),
       flatNumber('Height (Y) mm', 'height', 1),
       flatNumber('Thickness mm', 'thickness', 0.5),
-      note('Work zero is the lower-left corner of the material, on its top face. Clamp it down, with something under it that may be cut into.'),
+      select('Z zero is on', state.flat.zero, [['spoilboard', 'The spoilboard'], ['top', 'Top of material']], (zero) => saveFlat({ zero })),
+      flatNumber('Cut through by mm', 'breakthrough', 0.1),
+      note(onBed()
+        ? 'Set Z zero on the spoilboard, then probe the highest point of the material: that fills in the thickness, and cuts right through stop just below the spoilboard surface however warped the plank is. Pockets and engraving are measured from the highest point, so low spots are cut shallower.'
+        : 'Set Z zero on the highest point of the material and give its thickness.'),
+      note('X0 Y0 is the lower-left corner of the material. Clamp it down.'),
       h('h2', {}, 'Probing'),
       flatNumber('Touch plate thickness mm', 'plate', 0.05),
       note('Wood and plastic do not conduct: stand a metal plate on the material and give its thickness here. Leave 0 to probe metal directly.'),
+      !onBed() && state.flat.plate === 0 && [
+        number('Level point spacing mm', 'probe_spacing', 1),
+        note('“Probe levels”, on the right once connected, maps a metal sheet that is not flat.'),
+      ],
       h('h2', {}, 'CNC table'),
       number('Table X mm', 'travel_x', 1),
       number('Table Y mm', 'travel_y', 1),
@@ -198,7 +247,7 @@ const PANELS = {
       toolList(),
       h('h2', {}, 'Layers'),
       !state.design && note('Load a drawing first.'),
-      state.design && note(`To cut right through ${state.flat.thickness} mm, set the depth a little over it, say ${+(state.flat.thickness + 0.3).toFixed(2)} mm. Tabs then hold the part.`),
+      state.design && note(`Material ${state.flat.thickness} mm. Cuts right through go ${state.flat.breakthrough} mm further, and tabs hold the part.`),
       layers().map(layerCard),
     ];
   },
@@ -228,6 +277,7 @@ const PANELS = {
     return [
       h('h2', {}, 'Milling'),
       !connected && note('Connect a machine, on the right, to run these.'),
+      state.heightmap && note(levels()),
       !job?.operations.length && note('Generate toolpaths to run them.'),
       runList(idle),
     ];
@@ -259,7 +309,12 @@ function runList(idle) {
       h('div', { class: 'row' },
         h('button', {
           disabled: !idle,
-          onclick: () => confirm(`${question}\n\nIs the material clamped, the ${op.tool} fitted and Z zeroed for it on top of the material? The spindle will start.`)
+          onclick: () => confirm(`${question}\n\n`
+            + (state.heightmap ? 'The probed levels will be followed. ' : '')
+            + (onBed()
+              ? `Z zero must be on the SPOILBOARD, and the highest point of the material ${state.flat.thickness} mm above it. A wrong thickness can drive the bit into the wood.`
+              : 'Z zero must be on the TOP of the material.')
+            + `\n\nIs the material clamped and the ${op.tool} fitted? The spindle will start.`)
             && act({ action: 'flat_run', op: op.id }),
         }, mark ? 'Run again' : 'Run')));
   };
@@ -338,6 +393,16 @@ function draw() {
         ctx.fill();
       }
     });
+  }
+
+  // Where the levels were measured.
+  const map = state.heightmap;
+  if (map) {
+    const g = map.grid;
+    ctx.fillStyle = '#ffffffb0';
+    for (let y = 0; y < g.ny; y++) {
+      for (let x = 0; x < g.nx; x++) ctx.fillRect(g.x0 + x * g.dx - 2 * px, g.y0 + y * g.dy - 2 * px, 4 * px, 4 * px);
+    }
   }
 
   if (machine?.connected) {
