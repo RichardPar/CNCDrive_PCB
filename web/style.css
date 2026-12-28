@@ -43,7 +43,9 @@ main { grid-area: main; display: flex; flex-direction: column; min-width: 0; min
 .sides { display: flex; gap: 2px; margin-left: 10px; }
 #layers { display: flex; flex-wrap: wrap; gap: 10px; margin-left: 8px; }
 #layers label { display: flex; align-items: center; gap: 4px; color: var(--muted); cursor: pointer; }
-#cursor { margin-left: auto; font-family: ui-monospace, monospace; color: var(--muted); }
+/* Over the view, not in the toolbar, so that longer numbers never move it. */
+#cursor { position: absolute; right: 8px; bottom: 8px; padding: 2px 8px; border-radius: 4px; background: #15181ccc; font-family: ui-monospace, monospace; white-space: pre; color: var(--muted); pointer-events: none; }
+#cursor:empty { display: none; }
 canvas { flex: 1; width: 100%; min-height: 0; touch-action: none; cursor: crosshair; }
 
 h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 18px 0 8px; }
