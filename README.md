@@ -5,7 +5,7 @@
 <h1 align="center">CNCDrive</h1>
 
 <p align="center">
-  Mill circuit boards, flat parts and 3D shapes on a small GRBL machine, from a web page.<br>
+  Mill circuit boards, flat parts, 3D shapes and spoilboards on a small GRBL machine, from a web page.<br>
   <strong>Not for commercial use</strong> – see <a href="#licence">Licence</a>.
 </p>
 
@@ -29,14 +29,23 @@ CNCDrive puts the whole job on one web page: load the design files, set the blan
 it, then isolate, drill and cut out. It won't stop you snapping a drill, but it does cut
 down the dog work.
 
-## Three ways to mill
+## Four ways to mill
 
-![The first page: PCB, Flat or 3D](docs/screenshots/home.png)
+![The first page: PCB, Flat, 3D or Spoilboard](docs/screenshots/home.png)
 
 - **PCB**: Gerber and drill files to an isolated, drilled and cut-out board.
 - **Flat**: SVG or DXF layers to cut-outs, pockets, engraving and holes in wood, plastic or metal
   sheet.
 - **3D**: an STL or STEP model carved from a block, from above.
+- **Spoilboard**: a grid of holes in the machine's own wasteboard.
+
+## Spoilboard
+
+![A grid of holes ready to cut](docs/screenshots/spoilboard.png)
+
+Choose a drill or end mill, the hole size and depth, and the grid: as many holes as fit, or a
+number of columns and rows. It refuses holes beyond the machine's travel or deeper than the
+spoilboard. It has been run on the simulator only.
 
 ## 3D milling
 
@@ -245,6 +254,7 @@ generate the **Paths** and run them under **Milling**.
 | `src/cam.rs` | isolation, clearing, drilling, cutout |
 | `src/flat/` | SVG import and flat toolpaths |
 | `src/solid/` | STL and STEP models, 3D checks and toolpaths |
+| `src/spoil.rs` | spoilboard hole grid |
 | `src/gcode.rs`, `src/heightmap.rs` | G-code and surface compensation |
 | `src/machine/` | GRBL controller, simulator, USB serial, saved position |
 | `src/store.rs`, `src/camera.rs` | settings and tools, webcam |

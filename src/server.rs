@@ -2,6 +2,7 @@
 
 mod flat_api;
 mod solid_api;
+mod spoil_api;
 
 use crate::archive;
 use crate::cam::{self, Job, Operation};
@@ -65,6 +66,8 @@ struct Data {
     flat: flat_api::Project,
     /// The 3D project.
     solid: solid_api::Project,
+    /// The spoilboard grid.
+    spoil: spoil_api::Project,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -152,6 +155,8 @@ impl Data {
                 (&mut self.flat.runs, op.to_string())
             } else if let Some(op) = o.id.strip_prefix(solid_api::RUN) {
                 (&mut self.solid.runs, op.to_string())
+            } else if let Some(op) = o.id.strip_prefix(spoil_api::RUN) {
+                (&mut self.spoil.runs, op.to_string())
             } else {
                 (&mut self.runs, o.id)
             };
@@ -227,6 +232,7 @@ impl Data {
         if (old.travel_x, old.travel_y, old.travel_z, old.safe_z) != (s.travel_x, s.travel_y, s.travel_z, s.safe_z) {
             self.flat.changed();
             self.solid.changed();
+            self.spoil.changed();
         }
         self.settings = s;
         self.store.remember(&self.settings);
@@ -304,7 +310,8 @@ pub fn router(access: Access, sim_speed: f64, data_dir: Option<PathBuf>) -> (Rou
     store.sync_bits(&mut settings);
     let flat = flat_api::Project::new(store.flat());
     let solid = solid_api::Project::new(store.solid());
-    let data = Data { settings, store, flat, solid, ..Data::default() };
+    let spoil = spoil_api::Project::new(store.spoil());
+    let data = Data { settings, store, flat, solid, spoil, ..Data::default() };
     let app = App { data: Arc::new(Mutex::new(data)), sim_speed, camera: Camera::default(), journal, sim_journal: Journal::open(None) };
     let shutdown = Shutdown(app.data.clone());
     let watched = app.clone();
@@ -353,6 +360,9 @@ pub fn router(access: Access, sim_speed: f64, data_dir: Option<PathBuf>) -> (Rou
         .route("/3d", page("text/html; charset=utf-8", include_str!("../web/solid.html")))
         .route("/solid.js", page("text/javascript; charset=utf-8", include_str!("../web/solid.js")))
         .merge(solid_api::routes())
+        .route("/spoilboard", page("text/html; charset=utf-8", include_str!("../web/spoil.html")))
+        .route("/spoil.js", page("text/javascript; charset=utf-8", include_str!("../web/spoil.js")))
+        .merge(spoil_api::routes())
         .layer(DefaultBodyLimit::max(48 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(access, guard))
         .with_state(app);
@@ -465,6 +475,7 @@ async fn set_tools(State(app): State<App>, Json(tools): Json<Vec<Tool>>) -> Api<
     d.store.set_tools(tools)?;
     d.flat.changed();
     d.solid.changed();
+    d.spoil.changed();
     // An edit to the bit in use takes effect at once.
     let mut s = d.settings.clone();
     d.store.sync_bits(&mut s);
@@ -742,6 +753,9 @@ async fn machine_status(State(app): State<App>) -> Json<Value> {
         "solid_runs": d.solid.runs,
         "solid_revision": d.solid.revision(),
         "solid_running": status.as_ref().and_then(|s| s.task.as_ref()).and_then(|t| t.id.strip_prefix(solid_api::RUN)),
+        "spoil_runs": d.spoil.runs,
+        "spoil_revision": d.spoil.revision(),
+        "spoil_running": status.as_ref().and_then(|s| s.task.as_ref()).and_then(|t| t.id.strip_prefix(spoil_api::RUN)),
         "flat_runs": d.flat.runs,
         "flat_revision": d.flat.revision(),
         "flat_map": map_id(d.flat.map.as_ref()),
@@ -796,6 +810,11 @@ enum Action {
     SolidProbeTop,
     SolidRun { op: String },
     SolidClearRuns,
+    /// Zeroing and running for a spoilboard.
+    SpoilZeroZ,
+    SpoilTouchOff,
+    SpoilRun { op: String },
+    SpoilClearRuns,
 }
 
 /// The mapped height of the surface where the bit is now.
@@ -912,6 +931,10 @@ async fn machine_action(State(app): State<App>, Json(a): Json<Action>) -> Api<Js
         d.solid.runs.clear();
         return Ok(Json(json!({})));
     }
+    if let Action::SpoilClearRuns = a {
+        d.spoil.runs.clear();
+        return Ok(Json(json!({})));
+    }
     if let Action::Disconnect = a {
         // A job cut off by disconnecting still shows as stopped.
         if let Some(m) = &d.machine {
@@ -931,7 +954,8 @@ async fn machine_action(State(app): State<App>, Json(a): Json<Action>) -> Api<Js
     let line = |l: String| Command::Line(l);
     // Each mode's zero is for its own material, so setting one leaves the
     // other's heightmap wrong.
-    let solid_zero = matches!(a, Action::SolidZeroZ | Action::SolidTouchOff);
+    let solid_zero =
+        matches!(a, Action::SolidZeroZ | Action::SolidTouchOff | Action::SpoilZeroZ | Action::SpoilTouchOff);
     let stale_board =
         solid_zero || matches!(a, Action::ZeroXy | Action::FlatZeroZ | Action::FlatTouchOff | Action::FlatProbeLevels);
     let stale_flat = solid_zero || matches!(a, Action::ZeroXy | Action::ZeroZ { .. } | Action::TouchOff | Action::Probe);
@@ -1048,6 +1072,12 @@ async fn machine_action(State(app): State<App>, Json(a): Json<Action>) -> Api<Js
             let (name, lines) = solid_api::build_program(&d, &op)?;
             Command::Run { id: format!("{}{op}", solid_api::RUN), name, lines }
         }
+        Action::SpoilZeroZ => line("G10 L20 P1 Z0".into()),
+        Action::SpoilTouchOff => Command::TouchOff { at: None, params: probe_params(&s), plate: d.spoil.settings.plate },
+        Action::SpoilRun { op } => {
+            let (name, lines) = spoil_api::build_program(&d, &op)?;
+            Command::Run { id: format!("{}{op}", spoil_api::RUN), name, lines }
+        }
         Action::Pause => Command::Realtime(b'!'),
         Action::Resume => Command::Realtime(b'~'),
         Action::Abort => Command::Abort,
@@ -1057,7 +1087,8 @@ async fn machine_action(State(app): State<App>, Json(a): Json<Action>) -> Api<Js
         | Action::ClearRuns
         | Action::FlatClearRuns
         | Action::FlatClearMap
-        | Action::SolidClearRuns => {
+        | Action::SolidClearRuns
+        | Action::SpoilClearRuns => {
             unreachable!("handled above")
         }
     };

@@ -11,4 +11,5 @@ pub mod machine;
 pub mod project;
 pub mod server;
 pub mod solid;
+pub mod spoil;
 pub mod store;

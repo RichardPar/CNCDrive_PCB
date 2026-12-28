@@ -1,9 +1,9 @@
 # CNCDrive user manual
 
-CNCDrive runs a GRBL 1.1 machine from a web page. It has three modes, chosen on the first
+CNCDrive runs a GRBL 1.1 machine from a web page. It has four modes, chosen on the first
 page: **PCB**, which takes you from a KiCad design to a finished board, **Flat**, which cuts
-shapes from an SVG or DXF drawing into sheet material, and **3D**, which carves an STL or STEP
-model out of a block. For installing the program, see the
+shapes from an SVG or DXF drawing into sheet material, **3D**, which carves an STL or STEP
+model out of a block, and **Spoilboard**, which puts a grid of holes in the wasteboard. For installing the program, see the
 [README](../README.md#getting-started).
 
 ![The first page](screenshots/home.png)
@@ -17,6 +17,7 @@ The CNCDrive logo at the top of each mode takes you back to the first page.
 - [Double-sided boards](#double-sided-boards)
 - [Flat milling](#flat-milling)
 - [3D milling](#3d-milling)
+- [Spoilboard](#spoilboard)
 - [When something goes wrong](#when-something-goes-wrong)
 - [Machines](#machines)
 - [Settings and profiles](#settings-and-profiles)
@@ -403,6 +404,23 @@ when changing bits.
 
 Once a job has started you can close the page: the job carries on, and shows its progress when
 you open the page again.
+
+## Spoilboard
+
+Choose **Spoilboard** on the first page to cut a grid of holes for clamps, dowels or inserts.
+
+![A grid of holes](screenshots/spoilboard.png)
+
+1. **Cutter:** add an end mill or drill to the **Tool list**, choose it, and set the depth per
+   pass. An end mill spirals out holes wider than itself and leaves a flat floor. A drill
+   makes only holes of its own size.
+2. **Grid:** give the area and spoilboard thickness, the hole diameter and depth, where the
+   first hole's centre is, and the spacing. It fits as many holes as it can; type **Columns**
+   or **Rows** to choose, and **As many as fit** to go back.
+3. Read the checks. The holes must be inside the area and the machine's travel, and no deeper
+   than the spoilboard, or nothing can be run.
+4. **Milling:** fix the spoilboard down, with its screws clear of the holes. Set XY zero at the
+   lower-left corner of the area and Z zero on top of the spoilboard, then press **Run**.
 
 ## When something goes wrong
 

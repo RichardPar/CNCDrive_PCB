@@ -2,6 +2,7 @@
 
 use crate::flat::FlatSettings;
 use crate::solid::SolidSettings;
+use crate::spoil::SpoilSettings;
 use crate::project::Settings;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -157,6 +158,7 @@ struct Saved {
     flat: FlatSettings,
     /// The 3D block and how it is cut.
     solid: SolidSettings,
+    spoil: SpoilSettings,
     /// Never empty once opened; `machine` names the one in use.
     machines: Vec<MachineProfile>,
     machine: String,
@@ -257,6 +259,9 @@ impl Store {
                     }
                     if saved.solid.validate().is_err() {
                         saved.solid = SolidSettings::default();
+                    }
+                    if saved.spoil.validate().is_err() {
+                        saved.spoil = SpoilSettings::default();
                     }
                     if saved.last.validate().is_err() {
                         saved.last = Settings::default();
@@ -500,6 +505,17 @@ impl Store {
     pub fn remember_solid(&mut self, current: &SolidSettings) {
         if self.saved.solid != *current {
             self.saved.solid = current.clone();
+            self.write();
+        }
+    }
+
+    pub fn spoil(&self) -> SpoilSettings {
+        self.saved.spoil.clone()
+    }
+
+    pub fn remember_spoil(&mut self, current: &SpoilSettings) {
+        if self.saved.spoil != *current {
+            self.saved.spoil = current.clone();
             self.write();
         }
     }
