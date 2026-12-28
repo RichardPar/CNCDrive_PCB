@@ -224,7 +224,6 @@ const PANELS = {
       setting('Centre on blank', 'center'),
       !s.center && number('Offset X mm', 'offset_x', 0.5),
       !s.center && number('Offset Y mm', 'offset_y', 0.5),
-      ...machineProfile(),
       setting('Blank centred on table', 'bed_center'),
       !s.bed_center && number('Blank from left mm', 'bed_x', 1),
       !s.bed_center && number('Blank from front mm', 'bed_y', 1),

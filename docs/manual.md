@@ -63,7 +63,7 @@ thickness** (the nominal figure, copper included).
 **Work zero, X0 Y0, is the lower-left corner of the blank.** **Side to mill** starts at
 **Bottom (mirrored)**, the usual choice for a single-sided board.
 
-**CNC machine** holds your machine's name and size (see
+Your machine's name and size are set on the right (see
 [Machines](#machines)). The 10 mm grid is there for scale.
 
 ### 2. Load the design
@@ -376,8 +376,8 @@ again.
 
 ## Machines
 
-The first tab of both modes has **CNC machine**: a name, the **Travel** in X, Y and Z (how
-far the tool can move) and the **Bed** width and depth. The travel limits what may be run;
+At the top of the right-hand column, **Machine** opens to show its name, the **Travel** in X,
+Y and Z (how far the tool can move) and the **Bed** width and depth. The travel limits what may be run;
 the bed is only drawn, centred under the travel.
 
 **New…** adds a machine, starting with the sizes on screen, and changes you then make belong

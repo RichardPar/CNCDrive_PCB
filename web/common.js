@@ -110,7 +110,8 @@ const machineProfileAction = guard(async (action, name) => {
   fit();
 });
 
-/** Which CNC this is, and its size. Changes are kept with the chosen machine. */
+/** Which CNC this is, and its size, at the head of the machine column. Changes
+ *  are kept with the chosen machine. */
 function machineProfile() {
   const s = state.settings;
   const { names, active } = state.machines;
@@ -123,9 +124,15 @@ function machineProfile() {
       type: 'number', step: 1, min: 0, value: s[key] || s[travel],
       onchange: (e) => saveSettings({ [key]: Number(e.target.value) || 0 }),
     }));
-  return [
-    h('h2', {}, 'CNC machine'),
-    select('Machine', active, names.map((n) => [n, n]), (name) => machineProfileAction('select', name)),
+  const picker = select('Machine', active, names.map((n) => [n, n]), (name) => machineProfileAction('select', name));
+  picker.classList.add('pick');
+  return h('details', {
+    class: 'tools',
+    open: localStorage.getItem('cncdrive.machineOpen') === 'yes',
+    ontoggle: (e) => localStorage.setItem('cncdrive.machineOpen', e.target.open ? 'yes' : 'no'),
+  },
+    h('summary', {}, `Machine: ${active}`),
+    picker,
     h('div', { class: 'row' },
       h('button', { onclick: () => ask('add', 'Name of the new machine (it starts with the sizes shown):', '') }, 'New…'),
       h('button', { onclick: () => ask('rename', 'Rename this machine to:', active) }, 'Rename…'),
@@ -137,8 +144,7 @@ function machineProfile() {
     number('Travel Y mm', 'travel_y', 1),
     number('Travel Z mm', 'travel_z', 1),
     bed('Bed width mm', 'bed_width', 'travel_x'),
-    bed('Bed depth mm', 'bed_height', 'travel_y'),
-  ];
+    bed('Bed depth mm', 'bed_height', 'travel_y'));
 }
 
 // ---------- Tool list ----------
@@ -241,6 +247,7 @@ function machineControls() {
   const connected = machine?.connected;
   if (!connected) {
     return [
+      machineProfile(),
       h('h2', {}, 'Connection'),
       select('Port', port,
         [['simulator', 'Simulator'], ...ports.map((p) => [p.path, `${p.path} · ${p.description}`])],
@@ -263,6 +270,7 @@ function machineControls() {
   const gap = () => h('span');
   const button = (label, action, enabled = idle) => h('button', { disabled: !enabled, onclick: () => act(action) }, label);
   return [
+    machineProfile(),
     h('h2', {}, `Connected: ${machine.port}`),
     h('button', { onclick: () => act({ action: 'disconnect' }) }, 'Disconnect'),
     positionReadout(),

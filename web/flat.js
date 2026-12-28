@@ -221,7 +221,6 @@ const PANELS = {
         number('Level point spacing mm', 'probe_spacing', 1),
         note('“Probe levels”, on the right once connected, maps a metal sheet that is not flat.'),
       ],
-      ...machineProfile(),
       number('Safe Z mm', 'safe_z', 0.5),
       setting('Material centred on table', 'bed_center'),
       !s.bed_center && number('Material from left mm', 'bed_x', 1),

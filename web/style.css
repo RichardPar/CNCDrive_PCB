@@ -123,6 +123,7 @@ details.tools li.bit summary { font-weight: 400; margin: 0; }
 details.tools li.bit details[open] summary { margin-bottom: 8px; }
 details.tools li em { color: var(--accent); font-style: normal; font-size: 11px; }
 details.tools .field { grid-template-columns: 1fr 90px; }
+details.tools .field.pick { grid-template-columns: auto minmax(0, 1fr); }
 
 #about { color: var(--muted); }
 body.about { display: block; height: auto; overflow: auto; }
