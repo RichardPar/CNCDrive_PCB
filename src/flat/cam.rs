@@ -104,7 +104,7 @@ fn operation(
     }
     let speeds = match tool.kind {
         Kind::Vbit => tool.iso.map(|c| (c.feed, c.plunge, c.spindle)),
-        Kind::Endmill => tool.mill.map(|c| (c.feed, c.plunge, c.spindle)),
+        Kind::Endmill | Kind::Ball => tool.mill.map(|c| (c.feed, c.plunge, c.spindle)),
         Kind::Drill => tool.drill.map(|d| (d.plunge, d.plunge, d.spindle)),
     };
     let (feed, plunge, spindle) = speeds.ok_or("the tool has no speeds set.")?;
@@ -121,6 +121,7 @@ fn operation(
         match tool.kind {
             Kind::Vbit => format!("V bit {}°, {} mm tip", tool.angle, tool.dia),
             Kind::Endmill => format!("{} mm end mill", tool.dia),
+            Kind::Ball => format!("{} mm ball nose", tool.dia),
             Kind::Drill => format!("{} mm drill", tool.dia),
         },
     );
@@ -318,6 +319,7 @@ mod tests {
             Kind::Vbit => 0.1,
             Kind::Drill => 0.8,
             Kind::Endmill => 1.0,
+            Kind::Ball => 3.0,
         };
         let angle = if kind == Kind::Vbit { 30.0 } else { 0.0 };
         let mut layer = LayerSettings { cut, tool: Some(ToolRef { kind, dia, angle }), ..Default::default() };

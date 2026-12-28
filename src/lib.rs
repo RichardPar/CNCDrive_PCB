@@ -10,4 +10,5 @@ pub mod heightmap;
 pub mod machine;
 pub mod project;
 pub mod server;
+pub mod solid;
 pub mod store;

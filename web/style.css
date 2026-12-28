@@ -150,6 +150,15 @@ a.choice:hover, a.choice:focus-visible { border-color: var(--accent); transform:
 .choice svg { display: block; width: 100%; height: auto; }
 .choice h2 { font-size: 20px; text-transform: none; letter-spacing: 0; color: var(--text); margin: 14px 16px 2px; }
 .choice p { color: var(--muted); margin: 0 16px 16px; }
-.choice.soon { opacity: .45; }
 .home footer { margin-top: 36px; }
 .home footer a { color: var(--muted); }
+
+/* Whether a 3D model can be milled. */
+.verdict { border-radius: 6px; padding: 8px 10px; margin: 8px 0; font-weight: 600; border: 1px solid var(--ok); color: var(--ok); }
+.verdict.no { border-color: var(--danger); color: var(--danger); }
+.checks { list-style: none; padding: 0; margin: 0 0 10px; }
+.checks li { display: grid; grid-template-columns: 1.4em 1fr; padding: 5px 0; border-bottom: 1px solid var(--line); }
+.checks li::before { content: "✓"; color: var(--ok); font-weight: 700; }
+.checks li.warn-check::before { content: "!"; color: #f1c04a; }
+.checks li.fail-check::before { content: "✗"; color: var(--danger); }
+.checks small { grid-column: 2; color: var(--muted); }

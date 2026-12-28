@@ -5,7 +5,7 @@
 <h1 align="center">CNCDrive</h1>
 
 <p align="center">
-  Mill circuit boards and flat parts on a small GRBL machine, from a web page.<br>
+  Mill circuit boards, flat parts and 3D shapes on a small GRBL machine, from a web page.<br>
   <strong>Not for commercial use</strong> – see <a href="#licence">Licence</a>.
 </p>
 
@@ -29,13 +29,30 @@ CNCDrive puts the whole job on one web page: load the design files, set the blan
 it, then isolate, drill and cut out. It won't stop you snapping a drill, but it does cut
 down the dog work.
 
-## Two ways to mill
+## Three ways to mill
 
-![The first page: PCB or Flat](docs/screenshots/home.png)
+![The first page: PCB, Flat or 3D](docs/screenshots/home.png)
 
 - **PCB**: Gerber and drill files to an isolated, drilled and cut-out board.
 - **Flat**: SVG or DXF layers to cut-outs, pockets, engraving and holes in wood, plastic or metal
   sheet.
+- **3D**: an STL or STEP model carved from a block, from above.
+
+## 3D milling
+
+![A relief model placed in its block, seen in 3D](docs/screenshots/3d.png)
+
+- Loads an STL (taken as millimetres) or a STEP file, and lets you turn and scale it.
+- Takes the size of your block and places the model in it.
+- **Checks that the machine can mill it** before making any toolpath: the block, the travel
+  in X, Y and Z, and whether each bit is long enough. It also warns of overhangs and shows in
+  red the places the bit cannot reach.
+- Roughs out in levels with an end mill, then follows the surface with a ball nose or end
+  mill from your tool list.
+- Top side only: the back stays flat, and anything under an overhang is left solid.
+
+Try it with [docs/examples/relief.stl](docs/examples/relief.stl). It has been run on the
+simulator only, not yet on a real machine.
 
 ## Flat milling
 
@@ -211,6 +228,8 @@ generate the **Paths** and run them under **Milling**.
 - Without pin holes there is no alignment between the two sides.
 - Flat: text, pictures and clones in an SVG are skipped (convert text to paths); clipping
   and masks are ignored; one drawing at a time.
+- 3D: from the top only; no holding tabs, so cut the part from the block by hand.
+  A STEP file using shapes the reader does not know is refused: export STL instead.
 - Flat on wood: pockets and engraving are measured from the highest point, so low spots are
   cut shallower.
 - Loaded files and the heightmap last as long as the server runs (the heightmap can be
@@ -225,6 +244,7 @@ generate the **Paths** and run them under **Milling**.
 | `src/project.rs` | settings, placement, auto-cutout |
 | `src/cam.rs` | isolation, clearing, drilling, cutout |
 | `src/flat/` | SVG import and flat toolpaths |
+| `src/solid/` | STL and STEP models, 3D checks and toolpaths |
 | `src/gcode.rs`, `src/heightmap.rs` | G-code and surface compensation |
 | `src/machine/` | GRBL controller, simulator, USB serial, saved position |
 | `src/store.rs`, `src/camera.rs` | settings and tools, webcam |

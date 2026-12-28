@@ -73,7 +73,15 @@ fn cut_segment(
         return;
     }
     let vertical = len < 1e-9;
-    let want = if vertical { o.plunge } else { o.feed };
+    let want = if vertical {
+        o.plunge
+    } else if b[2] < a[2] - 1e-9 {
+        // Going down a slope, the Z part is a plunge and is held to that rate.
+        let drop = a[2] - b[2];
+        o.feed.min(o.plunge * len.hypot(drop) / drop)
+    } else {
+        o.feed
+    };
     let pieces = match map {
         Some(m) if !vertical => (len / m.step()).ceil().max(1.0) as usize,
         _ => 1,

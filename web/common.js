@@ -149,7 +149,7 @@ function machineProfile() {
 
 // ---------- Tool list ----------
 
-const KINDS = { vbit: 'V carve', drill: 'Drill', endmill: 'End mill' };
+const KINDS = { vbit: 'V carve', drill: 'Drill', endmill: 'End mill', ball: 'Ball nose' };
 const toolName = (t) => (t.kind === 'vbit' ? `V carve ${t.angle}° · ${t.dia} mm tip` : `${KINDS[t.kind]} ${t.dia} mm`);
 const ofKind = (kind) => state.tools.filter((t) => t.kind === kind);
 let newTool = { kind: 'drill', dia: 1.2, angle: 30 };

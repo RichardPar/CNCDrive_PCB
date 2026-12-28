@@ -1,6 +1,7 @@
 //! HTTP API and the embedded web page.
 
 mod flat_api;
+mod solid_api;
 
 use crate::archive;
 use crate::cam::{self, Job, Operation};
@@ -62,6 +63,8 @@ struct Data {
     runs: BTreeMap<String, RunMark>,
     /// The flat milling project, held beside the board.
     flat: flat_api::Project,
+    /// The 3D project.
+    solid: solid_api::Project,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -145,9 +148,12 @@ impl Data {
             let percent = o.done * 100 / o.total.max(1);
             let mark = RunMark { done: o.completed, percent, at };
             // A later aborted repeat does not undo a finished run.
-            let (runs, key) = match o.id.strip_prefix(flat_api::RUN) {
-                Some(op) => (&mut self.flat.runs, op.to_string()),
-                None => (&mut self.runs, o.id),
+            let (runs, key) = if let Some(op) = o.id.strip_prefix(flat_api::RUN) {
+                (&mut self.flat.runs, op.to_string())
+            } else if let Some(op) = o.id.strip_prefix(solid_api::RUN) {
+                (&mut self.solid.runs, op.to_string())
+            } else {
+                (&mut self.runs, o.id)
             };
             if o.completed || !runs.get(&key).is_some_and(|r| r.done) {
                 runs.insert(key, mark);
@@ -162,7 +168,11 @@ impl Data {
             }
         }
         if let Some(height) = status.measured.take() {
-            status.message = self.flat.measured(height, &mut self.store);
+            status.message = if self.solid.measuring {
+                self.solid.measured(height, &mut self.store)
+            } else {
+                self.flat.measured(height, &mut self.store)
+            };
         }
     }
 
@@ -216,6 +226,7 @@ impl Data {
         // Flat toolpaths depend on the machine, though not on the board.
         if (old.travel_x, old.travel_y, old.travel_z, old.safe_z) != (s.travel_x, s.travel_y, s.travel_z, s.safe_z) {
             self.flat.changed();
+            self.solid.changed();
         }
         self.settings = s;
         self.store.remember(&self.settings);
@@ -292,7 +303,8 @@ pub fn router(access: Access, sim_speed: f64, data_dir: Option<PathBuf>) -> (Rou
     let mut settings = store.last();
     store.sync_bits(&mut settings);
     let flat = flat_api::Project::new(store.flat());
-    let data = Data { settings, store, flat, ..Data::default() };
+    let solid = solid_api::Project::new(store.solid());
+    let data = Data { settings, store, flat, solid, ..Data::default() };
     let app = App { data: Arc::new(Mutex::new(data)), sim_speed, camera: Camera::default(), journal, sim_journal: Journal::open(None) };
     let shutdown = Shutdown(app.data.clone());
     let watched = app.clone();
@@ -338,6 +350,9 @@ pub fn router(access: Access, sim_speed: f64, data_dir: Option<PathBuf>) -> (Rou
         .route("/flat", page("text/html; charset=utf-8", include_str!("../web/flat.html")))
         .route("/flat.js", page("text/javascript; charset=utf-8", include_str!("../web/flat.js")))
         .merge(flat_api::routes())
+        .route("/3d", page("text/html; charset=utf-8", include_str!("../web/solid.html")))
+        .route("/solid.js", page("text/javascript; charset=utf-8", include_str!("../web/solid.js")))
+        .merge(solid_api::routes())
         .layer(DefaultBodyLimit::max(48 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(access, guard))
         .with_state(app);
@@ -449,6 +464,7 @@ async fn set_tools(State(app): State<App>, Json(tools): Json<Vec<Tool>>) -> Api<
     let mut d = app.lock();
     d.store.set_tools(tools)?;
     d.flat.changed();
+    d.solid.changed();
     // An edit to the bit in use takes effect at once.
     let mut s = d.settings.clone();
     d.store.sync_bits(&mut s);
@@ -723,6 +739,9 @@ async fn machine_status(State(app): State<App>) -> Json<Value> {
     Json(json!({
         "status": status, "map": map_id(d.heightmap.as_ref()), "runs": d.run_marks(), "running": running,
         "reconnecting": reconnecting,
+        "solid_runs": d.solid.runs,
+        "solid_revision": d.solid.revision(),
+        "solid_running": status.as_ref().and_then(|s| s.task.as_ref()).and_then(|t| t.id.strip_prefix(solid_api::RUN)),
         "flat_runs": d.flat.runs,
         "flat_revision": d.flat.revision(),
         "flat_map": map_id(d.flat.map.as_ref()),
@@ -770,6 +789,13 @@ enum Action {
     FlatClearMap,
     FlatRun { op: String },
     FlatClearRuns,
+    /// Zeroing and running for 3D work.
+    #[serde(rename = "solid_zero_z")]
+    SolidZeroZ,
+    SolidTouchOff,
+    SolidProbeTop,
+    SolidRun { op: String },
+    SolidClearRuns,
 }
 
 /// The mapped height of the surface where the bit is now.
@@ -882,6 +908,10 @@ async fn machine_action(State(app): State<App>, Json(a): Json<Action>) -> Api<Js
         d.flat.runs.clear();
         return Ok(Json(json!({})));
     }
+    if let Action::SolidClearRuns = a {
+        d.solid.runs.clear();
+        return Ok(Json(json!({})));
+    }
     if let Action::Disconnect = a {
         // A job cut off by disconnecting still shows as stopped.
         if let Some(m) = &d.machine {
@@ -901,8 +931,15 @@ async fn machine_action(State(app): State<App>, Json(a): Json<Action>) -> Api<Js
     let line = |l: String| Command::Line(l);
     // Each mode's zero is for its own material, so setting one leaves the
     // other's heightmap wrong.
-    let stale_board = matches!(a, Action::ZeroXy | Action::FlatZeroZ | Action::FlatTouchOff | Action::FlatProbeLevels);
-    let stale_flat = matches!(a, Action::ZeroXy | Action::ZeroZ { .. } | Action::TouchOff | Action::Probe);
+    let solid_zero = matches!(a, Action::SolidZeroZ | Action::SolidTouchOff);
+    let stale_board =
+        solid_zero || matches!(a, Action::ZeroXy | Action::FlatZeroZ | Action::FlatTouchOff | Action::FlatProbeLevels);
+    let stale_flat = solid_zero || matches!(a, Action::ZeroXy | Action::ZeroZ { .. } | Action::TouchOff | Action::Probe);
+    let measuring = match a {
+        Action::FlatProbeTop => Some(false),
+        Action::SolidProbeTop => Some(true),
+        _ => None,
+    };
     let probing = match a {
         Action::Probe => Some(false),
         Action::FlatProbeLevels => Some(true),
@@ -999,6 +1036,18 @@ async fn machine_action(State(app): State<App>, Json(a): Json<Action>) -> Api<Js
             let (name, lines) = program_for(&d, &o, 0.0, board_map(&d, &o, compensate)?)?;
             Command::Run { id: run_key(&s, &o.id), name, lines }
         }
+        Action::SolidZeroZ => line("G10 L20 P1 Z0".into()),
+        Action::SolidTouchOff => Command::TouchOff { at: None, params: probe_params(&s), plate: d.solid.settings.plate },
+        Action::SolidProbeTop => {
+            if d.solid.settings.zero != Zero::Spoilboard {
+                return Err("the top is measured only with Z zero on the spoilboard".into());
+            }
+            Command::ProbeTop { params: probe_params(&s), plate: d.solid.settings.plate }
+        }
+        Action::SolidRun { op } => {
+            let (name, lines) = solid_api::build_program(&d, &op)?;
+            Command::Run { id: format!("{}{op}", solid_api::RUN), name, lines }
+        }
         Action::Pause => Command::Realtime(b'!'),
         Action::Resume => Command::Realtime(b'~'),
         Action::Abort => Command::Abort,
@@ -1007,7 +1056,8 @@ async fn machine_action(State(app): State<App>, Json(a): Json<Action>) -> Api<Js
         | Action::Disconnect
         | Action::ClearRuns
         | Action::FlatClearRuns
-        | Action::FlatClearMap => {
+        | Action::FlatClearMap
+        | Action::SolidClearRuns => {
             unreachable!("handled above")
         }
     };
@@ -1021,6 +1071,9 @@ async fn machine_action(State(app): State<App>, Json(a): Json<Action>) -> Api<Js
     }
     if let Some(flat) = probing {
         d.flat.probing = flat;
+    }
+    if let Some(solid) = measuring {
+        d.solid.measuring = solid;
     }
     Ok(Json(json!({})))
 }

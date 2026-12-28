@@ -887,7 +887,8 @@ pub(crate) fn estimate(o: &mut Operation, s: &Settings) {
             if xy < 1e-9 {
                 minutes += (w[1][2] - w[0][2]).abs() / o.plunge;
             } else {
-                minutes += xy / o.feed;
+                let drop = (w[0][2] - w[1][2]).max(0.0);
+                minutes += (xy / o.feed).max(drop / o.plunge);
                 cut += xy;
             }
         }

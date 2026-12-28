@@ -1,6 +1,7 @@
 //! Settings that outlive the server: the last ones used, and named profiles.
 
 use crate::flat::FlatSettings;
+use crate::solid::SolidSettings;
 use crate::project::Settings;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -16,6 +17,8 @@ pub enum Kind {
     Vbit,
     Drill,
     Endmill,
+    /// An end mill with a round end, for 3D surfaces.
+    Ball,
 }
 
 /// A bit the user owns.
@@ -45,6 +48,9 @@ pub struct Carving {
     pub feed: f64,
     pub plunge: f64,
     pub spindle: u32,
+    /// How deep an end mill or ball nose can reach, mm; 0 if not given.
+    #[serde(default)]
+    pub reach: f64,
 }
 
 impl Carving {
@@ -53,6 +59,7 @@ impl Carving {
             feed: s.iso_feed,
             plunge: s.iso_plunge,
             spindle: s.iso_spindle,
+            reach: 0.0,
         }
     }
 
@@ -87,7 +94,7 @@ impl Tool {
         let (lo, hi) = match self.kind {
             Kind::Vbit => (0.0, 3.0),
             Kind::Drill => (0.1, 10.0),
-            Kind::Endmill => (0.2, 10.0),
+            Kind::Endmill | Kind::Ball => (0.2, 25.0),
         };
         if !(lo..=hi).contains(&self.dia) {
             return Err(format!("the size must be between {lo} and {hi} mm"));
@@ -113,8 +120,8 @@ fn equip(tools: &mut [Tool], from: &Settings) -> bool {
         match t.kind {
             Kind::Vbit if t.iso.is_none() => t.iso = Some(Carving::of(from)),
             Kind::Drill if t.drill.is_none() => t.drill = Some(Drilling::of(from)),
-            Kind::Endmill if t.mill.is_none() => {
-                t.mill = Some(Carving { feed: from.mill_feed, plunge: from.mill_plunge, spindle: from.spindle });
+            Kind::Endmill | Kind::Ball if t.mill.is_none() => {
+                t.mill = Some(Carving { feed: from.mill_feed, plunge: from.mill_plunge, spindle: from.spindle, reach: 0.0 });
             }
             _ => continue,
         }
@@ -148,6 +155,8 @@ struct Saved {
     tools: Option<Vec<Tool>>,
     /// The flat milling stock and what each layer name is set to do.
     flat: FlatSettings,
+    /// The 3D block and how it is cut.
+    solid: SolidSettings,
     /// Never empty once opened; `machine` names the one in use.
     machines: Vec<MachineProfile>,
     machine: String,
@@ -245,6 +254,9 @@ impl Store {
                     }
                     if saved.flat.validate().is_err() {
                         saved.flat = FlatSettings::default();
+                    }
+                    if saved.solid.validate().is_err() {
+                        saved.solid = SolidSettings::default();
                     }
                     if saved.last.validate().is_err() {
                         saved.last = Settings::default();
@@ -449,7 +461,7 @@ impl Store {
             if t.kind != Kind::Drill {
                 t.drill = None;
             }
-            if t.kind != Kind::Endmill {
+            if !matches!(t.kind, Kind::Endmill | Kind::Ball) {
                 t.mill = None;
             }
         }
@@ -477,6 +489,17 @@ impl Store {
     pub fn remember_flat(&mut self, current: &FlatSettings) {
         if self.saved.flat != *current {
             self.saved.flat = current.clone();
+            self.write();
+        }
+    }
+
+    pub fn solid(&self) -> SolidSettings {
+        self.saved.solid.clone()
+    }
+
+    pub fn remember_solid(&mut self, current: &SolidSettings) {
+        if self.saved.solid != *current {
+            self.saved.solid = current.clone();
             self.write();
         }
     }

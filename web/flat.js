@@ -2,7 +2,7 @@
 // The flat milling page: shapes from an SVG, cut into a sheet of material.
 
 // Flat work runs an end mill from its entry in the tool list.
-BIT_FIELDS.endmill = ['mill', [
+BIT_FIELDS.endmill = BIT_FIELDS.ball = ['mill', [
   ['feed', 'Feed mm/min', 10],
   ['plunge', 'Plunge mm/min', 5],
   ['spindle', 'Spindle (S)', 500],

@@ -1,13 +1,14 @@
 # CNCDrive user manual
 
-CNCDrive runs a GRBL 1.1 machine from a web page. It has two modes, chosen on the first
-page: **PCB**, which takes you from a KiCad design to a finished board, and **Flat**, which
-cuts shapes from an SVG or DXF drawing into sheet material. For installing the program, see the
+CNCDrive runs a GRBL 1.1 machine from a web page. It has three modes, chosen on the first
+page: **PCB**, which takes you from a KiCad design to a finished board, **Flat**, which cuts
+shapes from an SVG or DXF drawing into sheet material, and **3D**, which carves an STL or STEP
+model out of a block. For installing the program, see the
 [README](../README.md#getting-started).
 
 ![The first page](screenshots/home.png)
 
-The CNCDrive logo at the top of either mode takes you back to the first page.
+The CNCDrive logo at the top of each mode takes you back to the first page.
 
 - [Before you start](#before-you-start)
 - [The screen](#the-screen)
@@ -15,6 +16,7 @@ The CNCDrive logo at the top of either mode takes you back to the first page.
 - [Changing bits](#changing-bits)
 - [Double-sided boards](#double-sided-boards)
 - [Flat milling](#flat-milling)
+- [3D milling](#3d-milling)
 - [When something goes wrong](#when-something-goes-wrong)
 - [Machines](#machines)
 - [Settings and profiles](#settings-and-profiles)
@@ -328,6 +330,79 @@ Then, on **5 · Milling**, fit the bit named on each job and press **Run**. Afte
 set Z zero again; the XY zero stays. With zero on the spoilboard that is step 1 only, on
 bare spoilboard: the thickness already measured still holds. **New piece** clears the Done
 marks.
+
+## 3D milling
+
+Choose **3D** on the first page. The tool comes from above, so it can make anything you can
+see looking straight down on the part. The back stays flat.
+
+![A relief placed in its block](screenshots/3d.png)
+
+**Top** shows the block on the machine table; **3D** shows it from any side (drag to turn,
+wheel to zoom). Darker is deeper. Red marks places the bit cannot reach.
+
+### 1. Block
+
+Give the block's width, height and thickness, and say where Z zero is: the top of the block,
+or the spoilboard. Work zero in X and Y is the block's lower-left corner.
+
+### 2. Model
+
+Drop an STL or STEP file on the page. STL files do not give units, so millimetres are taken;
+use **Scale** if the size is wrong. If a STEP file is refused, export STL from your CAD
+program instead.
+
+- **Which way up:** turn the model until the side that matters faces up.
+- **Size:** width, depth and height change together.
+- **Place in the block:** the distance from the left and front edges, how far the model's top
+  is below the block's top, and how much to **keep underneath**. That floor holds the part in
+  the block; cut it free by hand afterwards. Leave at least a bit's width beside the model.
+
+### 3. Cutting
+
+Add your end mills and ball noses to the **Tool list** and open each to set its feed, plunge,
+spindle speed and **cutting length**.
+
+- **Roughing** takes the waste out in levels: **Depth per level** and **Stepover**. It leaves
+  a little on for finishing.
+- **Finishing** follows the surface in passes a **Stepover** apart. A ball nose gives smooth
+  slopes and curves; an end mill gives sharp feet to upright walls. A smaller stepover is
+  smoother and takes longer.
+
+Either can be left as **none**.
+
+### 4. Check and generate
+
+![The checks and the two jobs](screenshots/3d-paths.png)
+
+**Check and generate toolpaths** tests the model against your block, bits and the machine
+chosen on the right:
+
+| Check | If it fails |
+| --- | --- |
+| Fits the block | make the block bigger, or move, turn or scale the model |
+| Within the machine's travel | move the model or block, or check the machine's travel |
+| Z travel | the model is too deep for this machine |
+| Bit long enough | fit a longer bit, or reduce the model's height |
+
+A failed check means no toolpaths, so nothing can be run. Two things only warn: **overhangs**,
+which are left solid, and **detail the bit can reach**, shown in red. Without a cutting length
+for a bit, its length is not checked and you are told so.
+
+Look at the time for each job. Roughing a deep model takes hours at a low feed; set the
+feed in the tool list to suit the material. Tick **Toolpaths** above the drawing to see them.
+
+### 5. Mill
+
+Clamp the block with the clamps clear of the model, set XY zero at its lower-left corner and Z
+zero as chosen, fit the roughing bit and press **Run**. After changing to the finishing bit,
+set Z zero again; XY zero stays. With zero on the top of the block, roughing removes much of
+that top: set Z zero for the second bit on a part of the top still at full height, such as a
+corner beyond the model. With zero on the spoilboard this problem does not arise, so prefer it
+when changing bits.
+
+Once a job has started you can close the page: the job carries on, and shows its progress when
+you open the page again.
 
 ## When something goes wrong
 
