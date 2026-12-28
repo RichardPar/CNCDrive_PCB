@@ -147,9 +147,6 @@ Building needs a current stable Rust. Building on Linux needs `libudev-dev`. To 
 
 ## Running on a Linux PC
 
-**The 0.2.0 download has PCB milling only.** For Flat, 3D and Spoilboard, build from source
-as above until the next release. This also applies to the Windows and ARM downloads.
-
 Download `cncdrive-<version>-linux-x86_64.tar.gz` from the
 [releases page](https://github.com/RichardPar/CNCDrive_PCB/releases). It needs no extra
 libraries.
