@@ -93,7 +93,9 @@ works as on an ARM board, described below and needs systemd and port 80 to be fr
 
 ## Running on Windows
 
-**Not yet tried on a Windows machine.** Download `cncdrive-<version>-windows-x86_64.zip`
+**The Windows version is provided for convenience. It is not tested.**
+
+Download `cncdrive-<version>-windows-x86_64.zip`
 from the [releases page](https://github.com/RichardPar/CNCDrive_PCB/releases) and unzip it.
 
 Open a Command Prompt in that folder, run `cncdrive.exe`, open `http://127.0.0.1:8087/`, and stop it with
