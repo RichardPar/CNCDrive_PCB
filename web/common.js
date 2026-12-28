@@ -115,6 +115,7 @@ const machineProfileAction = guard(async (action, name) => {
 function machineProfile() {
   const s = state.settings;
   const { names, active, presets } = state.machines;
+  // Known machines not set up yet are offered in the same list.
   const unused = presets.filter((n) => !names.includes(n));
   const ask = (action, question, offered) => {
     const name = prompt(question, offered)?.trim();
@@ -125,7 +126,8 @@ function machineProfile() {
       type: 'number', step: 1, min: 0, value: s[key] || s[travel],
       onchange: (e) => saveSettings({ [key]: Number(e.target.value) || 0 }),
     }));
-  const picker = select('Machine', active, names.map((n) => [n, n]), (name) => machineProfileAction('select', name));
+  const picker = select('Machine', active, [...names, ...unused].map((n) => [n, n]),
+    (name) => machineProfileAction(names.includes(name) ? 'select' : 'preset', name));
   picker.classList.add('pick');
   return h('details', {
     class: 'tools',
@@ -141,8 +143,6 @@ function machineProfile() {
         disabled: names.length < 2,
         onclick: () => confirm(`Delete the machine “${active}”?`) && machineProfileAction('delete'),
       }, 'Delete')),
-    unused.length > 0 && select('Add a preset', '', [['', 'Choose…'], ...unused.map((n) => [n, n])],
-      (name) => name && machineProfileAction('preset', name)),
     number('Travel X mm', 'travel_x', 1),
     number('Travel Y mm', 'travel_y', 1),
     number('Travel Z mm', 'travel_z', 1),

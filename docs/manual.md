@@ -594,10 +594,10 @@ Y and Z (how far the tool can move), the **Bed** width and depth, and the **Tool
 The travel limits what may be run;
 the bed is only drawn, centred under the travel.
 
-**Add a preset** adds a known machine with its published travel and chooses it: the Genmitsu
-Prover (300 × 180 × 45 mm) or the FoxAlien Vasto XL (600 × 600 × 100 mm). It is offered only
-for those not already in the list. Check the travel against your own machine before relying
-on it. The Vasto XL preset has not been tried on a real one.
+The drop-down also lists known machines you have not set up yet: choosing one adds it with its
+published travel. These are the Genmitsu Prover (300 × 180 × 45 mm) and the FoxAlien Vasto XL
+(600 × 600 × 100 mm). Check the travel against your own machine before relying on it. The
+Vasto XL figures have not been tried on a real one.
 
 **New…** adds a machine, starting with the sizes on screen, and changes you then make belong
 to the machine chosen. The one used last is chosen again at the next start. Changing machine
