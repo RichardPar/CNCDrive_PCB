@@ -84,6 +84,8 @@ pub struct Settings {
     pub clear_copper: bool,
     pub clear_tool: f64,
     pub clear_feed: f64,
+    /// How much deeper than the copper the clearing end mill goes.
+    pub clear_extra_depth: f64,
     // Drilling
     pub breakthrough: f64,
     pub drill_plunge: f64,
@@ -166,6 +168,7 @@ impl Default for Settings {
             clear_copper: false,
             clear_tool: 1.0,
             clear_feed: 250.0,
+            clear_extra_depth: 0.03,
             breakthrough: 0.3,
             drill_plunge: 80.0,
             peck: 0.5,
@@ -214,6 +217,9 @@ impl Settings {
     pub fn iso_depth(&self) -> f64 {
         self.copper_mm() + self.extra_depth
     }
+    pub fn clear_depth(&self) -> f64 {
+        self.copper_mm() + self.clear_extra_depth
+    }
     /// Width of the groove the V bit cuts at isolation depth.
     pub fn cut_width(&self) -> f64 {
         self.vbit_tip + 2.0 * self.iso_depth() * (self.vbit_angle.to_radians() / 2.0).tan()
@@ -241,6 +247,7 @@ impl Settings {
             ("isolation plunge", self.iso_plunge, 1.0, 1000.0),
             ("clearing tool", self.clear_tool, 0.2, 10.0),
             ("clearing feed", self.clear_feed, 1.0, 3000.0),
+            ("clearing depth past copper", self.clear_extra_depth, 0.0, 0.5),
             ("breakthrough", self.breakthrough, 0.0, 2.0),
             ("drill plunge", self.drill_plunge, 1.0, 1000.0),
             ("drill step depth", self.peck, 0.1, 10.0),

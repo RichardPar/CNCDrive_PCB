@@ -113,6 +113,7 @@ async fn state(State(app): State<App>) -> Json<Value> {
                     "color": l.color,
                     "hidden": l.hidden,
                     "closed": paths.iter().filter(|p| p.closed).count(),
+                    "line": paths.iter().filter(|p| p.closed).map(|p| p.width).fold(0.0, f64::max),
                     "open": paths.iter().filter(|p| !p.closed).count(),
                     "circles": paths.iter().filter(|p| as_circle(p).is_some()).count(),
                     "paths": paths,

@@ -370,7 +370,7 @@ fn clearing(placed: &Placed, s: &Settings, job: &mut Job) {
         s.mill_plunge,
         s,
     );
-    let z = -s.iso_depth();
+    let z = -s.clear_depth();
     let mut ring = geom::offset(&geom::simplify(&free, 0.005), -r);
     for _ in 0..2000 {
         if ring.is_empty() {
@@ -976,6 +976,20 @@ mod tests {
         assert_eq!(job.problems.len(), 1);
         assert!((job.problems[0].gap - 0.08).abs() < 0.02, "{}", job.problems[0].gap);
         assert!(job.warnings.iter().any(|w| w.contains("too narrow")));
+    }
+
+    #[test]
+    fn clearing_has_its_own_depth() {
+        let s = Settings { clear_copper: true, clear_extra_depth: 0.1, cutout: false, ..Settings::default() };
+        let pad = vec![vec![vec![[14.0, 14.0], [16.0, 14.0], [16.0, 16.0], [14.0, 16.0]]]];
+        let placed = Placed { copper: pad, bounds: Some(geom::Bounds { min: [10.0, 10.0], max: [20.0, 20.0] }), ..Placed::default() };
+        let job = generate(&placed, &s);
+        let depths = |id| {
+            let o = job.operations.iter().find(|o| o.id == id).unwrap();
+            o.paths.iter().flatten().map(|q| -q[2]).fold(0.0, f64::max)
+        };
+        assert!((depths("clearing") - (s.copper_mm() + 0.1)).abs() < 1e-9);
+        assert!((depths("isolation") - s.iso_depth()).abs() < 1e-9);
     }
 
     #[test]

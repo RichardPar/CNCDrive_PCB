@@ -121,6 +121,7 @@ spindle speed. Then pick a bit for each job from the lists below.
 | Depth steps | Number of cuts to reach full depth | 2 |
 | Passes, Pass overlap | Extra laps to widen the groove | 2, 30 % |
 | Remove unused copper | Mills away the areas your design leaves bare | off |
+| Depth past copper (clearing) | How much deeper than the copper the end mill goes | 0.03 mm |
 | Breakthrough | How far drills and cutout go below the board | 0.3 mm |
 | Mill holes over | Larger holes are milled with the end mill instead of drilled | 3 mm |
 | Holding tabs | Bridges that keep the board in place during cutout | 4 |
@@ -131,7 +132,8 @@ both matter.
 
 **Remove unused copper** keeps a ground fill, because that is copper in your design. It
 clears keep-outs, such as the space under an antenna, and other bare areas wide enough for
-the end mill. It adds a **Copper clearing** job.
+the end mill. It adds a **Copper clearing** job. It has its own **Depth past copper**, so you
+can set the end mill's depth without changing the width of the V bit's groove.
 
 ### 4. Set work zero
 
@@ -316,6 +318,13 @@ a loose core in the middle. Use a bigger bit, or put it on a **Pocket** layer in
 Then the tool, the **Depth** (or **Right through**), the **Depth per pass**, the **Stepover**
 for a pocket, and **Holding tabs** for a profile. Tabs are left only when the cut goes right
 through.
+
+**Thick lines.** An SVG line has a thickness, shown on the view. Where a layer has closed
+lines, **Edge of … mm line** says which part of them is the shape you mean: the **Inside**
+edge, the **Centre** (the usual choice) or the **Outside** edge. Inside is towards the middle
+of the shape that line goes round, for each line by itself. The cut is then worked out from
+that edge: **Cut outside** with **Outside edge** keeps the whole of the line on the part. Open
+lines are always followed along the centre, and DXF drawings have no thickness.
 
 Each bit in the **Tool list** carries its own feed, plunge and spindle speed. Open it and
 set them for your material: the starting values are meant for circuit boards.

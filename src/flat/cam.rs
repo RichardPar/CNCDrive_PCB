@@ -1,7 +1,7 @@
 //! Toolpaths for the layers of a drawing: one operation per layer.
 
 use super::svg::{Drawing, Path, as_circle};
-use super::{Cut, FlatSettings, LayerSettings, Zero, place};
+use super::{Cut, Edge, FlatSettings, LayerSettings, Zero, place};
 use crate::cam::{self, Operation, P3};
 use crate::geom::{self, Contour, Pt};
 use crate::project::Settings;
@@ -141,6 +141,7 @@ fn operation(
         minutes: 0.0,
         cut_length: 0.0,
     };
+    let paths = &to_edge(paths, layer.edge, &mut warnings);
     match layer.cut {
         Cut::Drill => drill(&mut o, paths, layer, tool, &mut warnings),
         Cut::Engrave | Cut::Online => follow(&mut o, paths, layer),
@@ -157,6 +158,85 @@ fn operation(
     }
     cam::estimate(&mut o, machine);
     Ok((o, warnings))
+}
+
+/// A sharp corner is drawn out to a point unless that would be this many
+/// line widths long, as SVG does.
+const MITRE_LIMIT: f64 = 4.0;
+
+/// The points that the corners of a thick line add beyond a rounded edge, on
+/// the side `d` away: outwards where positive.
+fn mitres(c: &[Pt], d: f64) -> Vec<Contour> {
+    let n = c.len();
+    let mut out = Vec::new();
+    for i in 0..n {
+        let (a, v, b) = (c[(i + n - 1) % n], c[i], c[(i + 1) % n]);
+        let normal = |p: Pt, q: Pt| {
+            let l = geom::dist(p, q).max(1e-12);
+            // To the right of travel, which is outwards going anticlockwise.
+            [(q[1] - p[1]) / l, (p[0] - q[0]) / l]
+        };
+        let (m, k) = (normal(a, v), normal(v, b));
+        let turn = m[0] * k[1] - m[1] * k[0];
+        let along = 1.0 + m[0] * k[0] + m[1] * k[1];
+        // Only corners with a gap between the two edges, and not the slight
+        // ones along a curve.
+        if turn * d <= 0.0 || along > 1.98 || (2.0 / along.max(1e-12)).sqrt() > MITRE_LIMIT {
+            continue;
+        }
+        let at = |u: Pt, s: f64| [v[0] + u[0] * s, v[1] + u[1] * s];
+        let tip = at([m[0] + k[0], m[1] + k[1]], d / along);
+        out.push(geom::make_ccw(vec![v, at(m, d), tip, at(k, d)]));
+    }
+    out
+}
+
+/// Closed lines moved to the chosen edge of their thickness. Open lines have
+/// no inside, and stay where they are.
+fn to_edge(paths: &[Path], edge: Edge, warnings: &mut Vec<String>) -> Vec<Path> {
+    let side = match edge {
+        Edge::Inside => -0.5,
+        Edge::Centre => return paths.to_vec(),
+        Edge::Outside => 0.5,
+    };
+    let closed = |points| Path { points, closed: true, width: 0.0 };
+    let mut out = Vec::new();
+    let mut lost = 0;
+    for p in paths {
+        let d = p.width * side;
+        if !p.closed || d == 0.0 {
+            out.push(p.clone());
+            continue;
+        }
+        // A circle stays exact, so that it can still be drilled.
+        if let Some((c, r)) = as_circle(p) {
+            match r + d > 0.01 {
+                true => out.push(closed(geom::circle(c, r + d))),
+                false => lost += 1,
+            }
+            continue;
+        }
+        let line = geom::make_ccw(p.points.clone());
+        let shapes = geom::even_odd(std::slice::from_ref(&line));
+        let mut moved = geom::offset(&shapes, d);
+        let corners = mitres(&line, d);
+        if !corners.is_empty() {
+            moved = if d > 0.0 {
+                let all: Vec<Contour> = moved.into_iter().flatten().chain(corners).collect();
+                geom::union(&all)
+            } else {
+                geom::difference(&moved, &corners)
+            };
+        }
+        if moved.is_empty() {
+            lost += 1;
+        }
+        out.extend(moved.into_iter().flatten().filter(|c| c.len() >= 3).map(closed));
+    }
+    if lost > 0 {
+        warnings.push(format!("{lost} shape(s) no wider than their line have no inside edge."));
+    }
+    out
 }
 
 fn closed_outlines(paths: &[Path], warnings: &mut Vec<String>) -> Vec<Contour> {
@@ -305,7 +385,7 @@ mod tests {
     use crate::store::Store;
 
     fn square(x: f64, y: f64, size: f64) -> Path {
-        Path { points: vec![[x, y], [x + size, y], [x + size, y + size], [x, y + size]], closed: true }
+        Path { points: vec![[x, y], [x + size, y], [x + size, y + size], [x, y + size]], closed: true, width: 0.0 }
     }
 
     fn run(paths: Vec<Path>, cut: Cut, kind: Kind, change: impl FnOnce(&mut LayerSettings)) -> Job {
@@ -399,7 +479,7 @@ mod tests {
 
     #[test]
     fn drills_circles_and_bores_big_ones() {
-        let circle = |x: f64, r: f64| Path { points: geom::circle([x, 0.0], r), closed: true };
+        let circle = |x: f64, r: f64| Path { points: geom::circle([x, 0.0], r), closed: true, width: 0.0 };
         let paths = vec![circle(0.0, 0.4), circle(10.0, 3.0), square(20.0, 0.0, 2.0)];
         let drilled = run(paths.clone(), Cut::Drill, Kind::Drill, |_| {});
         assert_eq!((drilled.operations[0].drills.len(), drilled.operations[0].drill_depth), (2, 3.0));
@@ -410,8 +490,30 @@ mod tests {
     }
 
     #[test]
+    fn a_thick_line_is_cut_to_the_chosen_edge() {
+        let thick = Path { width: 4.0, ..square(0.0, 0.0, 20.0) };
+        for (edge, min, max) in [(Edge::Inside, 12.0, 28.0), (Edge::Centre, 10.0, 30.0), (Edge::Outside, 8.0, 32.0)] {
+            let job = run(vec![thick.clone()], Cut::Online, Kind::Endmill, |l| l.edge = edge);
+            let o = &job.operations[0];
+            let b = extent(o);
+            assert!((b.min[0] - min).abs() < 0.01 && (b.max[0] - max).abs() < 0.01, "{edge:?} {b:?}");
+            // Corners stay sharp, as the line is drawn.
+            let corner = o.paths[0].iter().any(|p| (p[0] - min).abs() < 0.01 && (p[1] - min).abs() < 0.01);
+            assert!(corner, "{edge:?}");
+        }
+        let circle = Path { points: geom::circle([0.0, 0.0], 3.0), closed: true, width: 1.0 };
+        let job = run(vec![circle], Cut::Drill, Kind::Endmill, |l| l.edge = Edge::Inside);
+        // A 5 mm hole bored with a 1 mm mill: its centre goes 2 mm out.
+        let b = extent(&job.operations[0]);
+        assert!((b.max[0] - b.min[0] - 4.0).abs() < 0.05, "{b:?}");
+        let thin = Path { width: 30.0, ..square(0.0, 0.0, 20.0) };
+        let job = run(vec![thin], Cut::Online, Kind::Endmill, |l| l.edge = Edge::Inside);
+        assert!(job.operations.is_empty() && job.warnings[0].contains("no inside edge"));
+    }
+
+    #[test]
     fn says_why_a_layer_cannot_be_cut() {
-        let open = Path { points: vec![[0.0, 0.0], [10.0, 0.0]], closed: false };
+        let open = Path { points: vec![[0.0, 0.0], [10.0, 0.0]], closed: false, width: 0.0 };
         let job = run(vec![open.clone()], Cut::Pocket, Kind::Endmill, |_| {});
         assert!(job.operations.is_empty() && job.warnings[0].contains("open line"));
         let job = run(vec![square(0.0, 0.0, 20.0)], Cut::Pocket, Kind::Vbit, |_| {});

@@ -391,7 +391,7 @@ impl<'a> Reader<'a> {
                 self.layers.len() - 1
             }
         };
-        self.layers[at].paths.push(Path { points, closed });
+        self.layers[at].paths.push(Path { points, closed, width: 0.0 });
         Ok(())
     }
 
@@ -561,7 +561,7 @@ fn join(paths: Vec<Path>) -> Vec<Path> {
         if closed {
             chain.pop();
         }
-        out.push(Path { points: chain, closed });
+        out.push(Path { points: chain, closed, width: 0.0 });
     }
     out
 }

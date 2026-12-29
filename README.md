@@ -67,6 +67,8 @@ down the dog work.
 - **Thin metal sheet:** probes a grid with the bit itself and follows the surface.
 - Allows for a touch plate on material that does not conduct.
 
+A thickly drawn line can be cut to its inside edge, centre or outside edge.
+
 Try it with [docs/examples/sign.svg](docs/examples/sign.svg). It has been run on the
 simulator only, not yet on a real machine.
 

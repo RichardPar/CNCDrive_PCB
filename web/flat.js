@@ -196,6 +196,9 @@ function layerCard(layer, i) {
       canGoThrough && check('Right through', s.through, (through) => saveLayer(layer, { through })),
       !(canGoThrough && s.through) && field('Depth mm', s.depth, 0.1, (depth) => saveLayer(layer, { depth })),
       field('Depth per pass mm', s.step, 0.1, (step) => saveLayer(layer, { step })),
+      layer.line > 0.05 && select(`Edge of ${+layer.line.toFixed(2)} mm line`, s.edge,
+        [['inside', 'Inside edge'], ['centre', 'Centre'], ['outside', 'Outside edge']],
+        (edge) => saveLayer(layer, { edge })),
       s.cut === 'pocket' && field('Stepover % of tool', s.stepover, 5, (stepover) => saveLayer(layer, { stepover })),
       profile && [
         field('Holding tabs', s.tabs, 1, (tabs) => saveLayer(layer, { tabs })),
@@ -394,6 +397,14 @@ function draw() {
   layers().forEach((layer, i) => {
     if (hidden.has(`layer:${layer.name}`)) return;
     const unused = layer.settings.cut === 'ignore';
+    // Thick lines are shown as wide as they are, under their centres.
+    ctx.strokeStyle = colorOf(i) + (unused ? '20' : '40');
+    for (const path of layer.paths.filter((p) => p.width > 1.2 * px)) {
+      ctx.lineWidth = path.width;
+      ctx.beginPath();
+      trace(path.points, path.closed);
+      ctx.stroke();
+    }
     ctx.strokeStyle = colorOf(i) + (unused ? '70' : 'ff');
     ctx.lineWidth = 1.2 * px;
     ctx.setLineDash(unused ? [5 * px, 4 * px] : []);

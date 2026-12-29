@@ -303,6 +303,8 @@ const PANELS = {
       setting('Remove unused copper', 'clear_copper'),
       s.clear_copper && pickSize('End mill', 'clear_tool', 'endmill'),
       s.clear_copper && number('Feed mm/min', 'clear_feed', 10),
+      s.clear_copper && number('Depth past copper mm', 'clear_extra_depth', 0.01),
+      s.clear_copper && h('p', { class: 'note stat' }, `Depth ${(s.copper_um / 1000 + s.clear_extra_depth).toFixed(3)} mm`),
 
       h('h2', {}, 'Drilling'),
       pickDrill(),

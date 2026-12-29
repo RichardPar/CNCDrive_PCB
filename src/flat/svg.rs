@@ -22,6 +22,8 @@ pub struct Path {
     /// A closed path does not repeat its first point.
     pub points: Vec<Pt>,
     pub closed: bool,
+    /// How thick the line is drawn, mm; 0 where there is none.
+    pub width: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -55,6 +57,8 @@ struct Style {
     transform: Transform,
     stroke: Option<String>,
     fill: Option<String>,
+    /// In drawing units; SVG draws 1 where nothing is said.
+    stroke_width: f64,
     /// Name of the layer this element belongs to, if groups decide that.
     layer: Option<String>,
     hidden: bool,
@@ -91,7 +95,7 @@ pub fn parse(text: &str) -> Result<Drawing, String> {
         Grouping::Colour
     };
     let mut reader = Reader { grouping, layers: Vec::new(), classes: classes(root), skipped: BTreeMap::new(), points: 0 };
-    let style = Style { transform, stroke: None, fill: None, layer: None, hidden: false };
+    let style = Style { transform, stroke: None, fill: None, stroke_width: 1.0, layer: None, hidden: false };
     reader.children(root, &style, holder, 0)?;
 
     for (what, n) in &reader.skipped {
@@ -250,6 +254,13 @@ impl Reader {
                 None => {}
             }
         }
+        if let Some(w) = self.property(node, "stroke-width").and_then(|v| v.parse::<Length>().ok()) {
+            // A unit here is a CSS one, measured against drawing units of a pixel.
+            let units = unit(w.unit).map_or(w.number, |mm| w.number * mm / (25.4 / 96.0));
+            if units.is_finite() && units >= 0.0 {
+                style.stroke_width = units;
+            }
+        }
         let off = self.property(node, "display") == Some("none") || self.property(node, "visibility") == Some("hidden");
 
         let is_layer = match self.grouping {
@@ -274,7 +285,12 @@ impl Reader {
         if tag == "g" || tag == "a" || tag == "svg" {
             return self.children(node, &style, holder, depth);
         }
-        let outlines = outlines(node, &style.transform)?;
+        let mut outlines = outlines(node, &style.transform)?;
+        if style.stroke.is_some() {
+            let t = &style.transform;
+            let width = style.stroke_width * (t.a * t.d - t.b * t.c).abs().sqrt();
+            outlines.iter_mut().for_each(|p| p.width = width);
+        }
         if outlines.is_empty() {
             return Ok(());
         }
@@ -358,7 +374,7 @@ impl Pen<'_> {
         }
         if points.len() > 1 && points.iter().all(|p| p[0].is_finite() && p[1].is_finite()) {
             let closed = closed && points.len() > 2;
-            self.out.push(Path { points, closed });
+            self.out.push(Path { points, closed, width: 0.0 });
         }
     }
 }

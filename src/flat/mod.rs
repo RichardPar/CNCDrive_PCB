@@ -37,6 +37,17 @@ impl Cut {
     }
 }
 
+/// Which part of a thickly drawn closed line is the shape meant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Edge {
+    /// The edge of the line nearer the middle of the shape it encloses.
+    Inside,
+    #[default]
+    Centre,
+    Outside,
+}
+
 /// What work Z zero is set on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -62,6 +73,7 @@ pub struct ToolRef {
 #[serde(default)]
 pub struct LayerSettings {
     pub cut: Cut,
+    pub edge: Edge,
     pub tool: Option<ToolRef>,
     /// Below the top of the material, mm.
     pub depth: f64,
@@ -80,6 +92,7 @@ impl Default for LayerSettings {
     fn default() -> Self {
         LayerSettings {
             cut: Cut::Ignore,
+            edge: Edge::Centre,
             tool: None,
             depth: 3.0,
             through: false,
@@ -190,7 +203,12 @@ pub fn place(drawing: &Drawing, s: &FlatSettings) -> (Vec<Vec<Path>>, Option<Bou
         .layers
         .iter()
         .map(|l| {
-            l.paths.iter().map(|p| Path { points: p.points.iter().map(|&q| turn(q)).collect(), closed: p.closed }).collect()
+            let moved = |p: &Path| Path {
+                points: p.points.iter().map(|&q| turn(q)).collect(),
+                closed: p.closed,
+                width: p.width * s.scale,
+            };
+            l.paths.iter().map(moved).collect()
         })
         .collect();
     // Hidden layers do not decide where the rest goes.
